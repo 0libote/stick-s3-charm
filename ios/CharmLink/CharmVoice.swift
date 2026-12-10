@@ -1,3 +1,4 @@
+import AVFoundation
 import Speech
 import SwiftUI
 import UIKit
@@ -44,12 +45,18 @@ final class CharmVoice: ObservableObject {
     }
 
     private static let liveSampleRate: UInt32 = 8_000
+    private static let liveFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                                  sampleRate: Double(liveSampleRate),
+                                                  channels: 1, interleaved: false)
     private static let segmentBytes = Int(liveSampleRate) * 4
     private var liveID: UUID?
     private var liveAuthorized = false
     private var liveEnded = false
     private var liveBuffer = Data()
     private var recognizedLive = ""
+    private var liveRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var liveSegmentBytes = 0
+    private var liveTimeout: DispatchWorkItem?
 
     private let recognizer = SFSpeechRecognizer()
     private var task: SFSpeechRecognitionTask?
@@ -75,7 +82,7 @@ final class CharmVoice: ObservableObject {
                     return
                 }
                 self.liveAuthorized = true
-                self.recognizeNextSegment()
+                self.processLiveAudio()
             }
         }
     }
@@ -86,7 +93,7 @@ final class CharmVoice: ObservableObject {
         if liveBuffer.count > Self.segmentBytes * 8 {
             failLive("Transcription fell behind. The text already recognized can still be copied.")
         } else {
-            recognizeNextSegment()
+            processLiveAudio()
         }
     }
 
@@ -98,7 +105,7 @@ final class CharmVoice: ObservableObject {
             guard let self, self.liveID == id else { return }
             self.failLive("iPhone paused transcription. The text already recognized can still be copied.")
         }
-        recognizeNextSegment()
+        processLiveAudio()
     }
 
     func interruptLive() {
@@ -107,6 +114,10 @@ final class CharmVoice: ObservableObject {
         liveEnded = false
         liveBuffer.removeAll()
         recognizedLive = ""
+        liveRequest = nil
+        liveSegmentBytes = 0
+        liveTimeout?.cancel()
+        liveTimeout = nil
         finish()
     }
 
@@ -117,10 +128,12 @@ final class CharmVoice: ObservableObject {
         status = message
     }
 
-    private func recognizeNextSegment() {
-        guard let id = liveID, liveAuthorized, task == nil,
-              liveEnded || liveBuffer.count >= Self.segmentBytes else { return }
-        if liveBuffer.isEmpty {
+    private func processLiveAudio() {
+        guard let id = liveID, liveAuthorized else { return }
+        // A closed segment must finish before the next recognition task starts.
+        if task != nil && liveRequest == nil { return }
+        if liveBuffer.isEmpty && task == nil {
+            guard liveEnded else { return }
             let text = recognizedLive
             interruptLive()
             transcript = text.isEmpty ? nil : text
@@ -129,32 +142,53 @@ final class CharmVoice: ObservableObject {
             if !text.isEmpty { Task { @MainActor in delivery.accept(text) } }
             return
         }
+        if task == nil { startLiveSegment(id: id) }
+        guard let request = liveRequest else { return }
+
+        let count = min(Self.segmentBytes - liveSegmentBytes, liveBuffer.count)
+        if count > 0 {
+            guard let format = Self.liveFormat,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+                  let samples = buffer.int16ChannelData?[0] else {
+                failLive("Couldn’t prepare live audio for transcription.")
+                return
+            }
+            buffer.frameLength = AVAudioFrameCount(count)
+            for (index, byte) in liveBuffer.prefix(count).enumerated() {
+                let code = Int(~byte)
+                let magnitude = (((code & 15) << 3) + 132) << ((code >> 4) & 7)
+                samples[index] = Int16(code & 128 == 0 ? magnitude - 132 : 132 - magnitude)
+            }
+            liveBuffer.removeFirst(count)
+            liveSegmentBytes += count
+            request.append(buffer)
+        }
+
+        if liveSegmentBytes == Self.segmentBytes || liveEnded {
+            liveRequest = nil
+            request.endAudio()
+            let segmentID = activeClip
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.liveID == id, self.activeClip == segmentID else { return }
+                self.failLive("Live transcription timed out. The text already recognized can still be copied.")
+            }
+            liveTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timeout)
+        }
+    }
+
+    private func startLiveSegment(id: UUID) {
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             failLive("On-device speech recognition is unavailable for the iPhone’s current language.")
             return
         }
         let segmentID = UUID()
         activeClip = segmentID
-        let count = min(Self.segmentBytes, liveBuffer.count)
-        var pcm = Data()
-        pcm.reserveCapacity(count * 2)
-        for byte in liveBuffer.prefix(count) {
-            let code = Int(~byte)
-            let magnitude = (((code & 15) << 3) + 132) << ((code >> 4) & 7)
-            pcm.appendLittleEndian(Int16(code & 128 == 0 ? magnitude - 132 : 132 - magnitude))
-        }
-        liveBuffer.removeFirst(count)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("charm-" + segmentID.uuidString + ".wav")
-        do {
-            try waveFile(pcm, sampleRate: Self.liveSampleRate).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch {
-            failLive("Couldn’t prepare live audio for transcription.")
-            return
-        }
-        audioFile = url
-        let request = SFSpeechURLRecognitionRequest(url: url)
+        liveSegmentBytes = 0
+        let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
+        liveRequest = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.liveID == id, self.activeClip == segmentID else { return }
@@ -167,17 +201,14 @@ final class CharmVoice: ObservableObject {
                     if !noSpeech { self.recognizedLive = preview }
                     self.activeClip = nil
                     self.task = nil
-                    try? FileManager.default.removeItem(at: url)
-                    self.audioFile = nil
-                    self.recognizeNextSegment()
+                    self.liveRequest = nil
+                    self.liveTimeout?.cancel()
+                    self.liveTimeout = nil
+                    self.processLiveAudio()
                 } else if error != nil {
                     self.failLive("Live transcription stopped. The text already recognized can still be copied.")
                 }
             }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-            guard let self, self.liveID == id, self.activeClip == segmentID else { return }
-            self.failLive("Live transcription timed out. The text already recognized can still be copied.")
         }
     }
 
@@ -261,7 +292,8 @@ final class CharmVoice: ObservableObject {
         }
     }
 
-    private func waveFile(_ pcm: Data, sampleRate: UInt32 = CharmVoice.sampleRate) -> Data {
+    private func waveFile(_ pcm: Data) -> Data {
+        let sampleRate = Self.sampleRate
         var wav = Data("RIFF".utf8)
         wav.appendLittleEndian(UInt32(36 + pcm.count))
         wav.append(contentsOf: "WAVEfmt ".utf8)
