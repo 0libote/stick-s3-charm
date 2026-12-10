@@ -44,6 +44,7 @@ Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Record
 ## Settings
 
 - **Talk mode** controls the blue button. **Push to talk** records while held. **Toggle** starts on one tap and stops on the next. **Both** supports a quick tap to toggle and a hold to record until release. The Stick remembers the setting across restarts.
+- **Auto power off** shuts down the Stick after a chosen idle time, once recording and transfer are done. It defaults to Never. Press the side power button to turn it back on.
 - **Display** lets you choose brightness, screen timeout, and whether the face animates. The backlight dims halfway to the selected timeout. The blue button wakes the screen and Bluetooth stays active.
 - **Green status light** can turn on while listening, sending to the phone, connected, or at 20% battery or less. You can combine conditions or leave all off. The Stick’s power controller handles the download-mode blink.
 - The Stick stores these choices across reboots. Firmware 1.2.0 adds the display and light controls. Older firmware still shows the Power saving switch.
@@ -52,7 +53,9 @@ Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Record
 
 When publishing an update, keep the component’s reported version, the iOS bundled baseline, and `versions.json` in sync.
 
-The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript.
+The battery reading is a filtered voltage estimate. The Stick samples between recordings, ignores brief voltage swings, and avoids reporting a rise when it detects battery-only power. When the screen times out, the LCD sleeps and the CPU runs at 80 MHz until the next interaction. Bluetooth stays connected.
+
+The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. Firmware 1.2.3 also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript.
 
 To check the settings logic on a Mac from the repository root:
 

@@ -115,7 +115,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
               deviceInfo.settings != settings else { return }
         expectedSettings = settings
         settingsStatus = "Applying on Stick…"
-        let command = deviceInfo.supportsCustomSettings ? settings.command :
+        let command = deviceInfo.supportsCustomSettings ? settings.command(includePowerOff: deviceInfo.supportsPowerOff) :
             Data([settings.mode.rawValue, settings.timeout == .never ? 0 : 1])
         peripheral.writeValue(command, for: settingsControl, type: .withResponse)
         let timeout = DispatchWorkItem { [weak self] in

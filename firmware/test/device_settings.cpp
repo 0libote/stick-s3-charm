@@ -3,20 +3,24 @@
 using namespace charm;
 constexpr auto legacy = DeviceSettings::fromLegacy(2, true);
 constexpr auto alwaysOn = DeviceSettings::fromLegacy(0, false);
-constexpr DeviceSettings custom{1, 180, 1, ledListening | ledLowBattery};
+constexpr DeviceSettings custom{1, 180, 1, ledListening | ledLowBattery, 1};
 int main() {
     assert(legacy.valid() && legacy.screenBrightness(14999) == 65);
     assert(legacy.screenBrightness(15000) == 16 && legacy.screenBrightness(30000) == 0);
     assert(alwaysOn.screenBrightness(UINT32_MAX) == 100);
     assert(custom.valid() && DeviceSettings::decode(custom.encode()).encode() == custom.encode());
+    assert(!legacy.shouldPowerOff(UINT32_MAX));
+    assert(!custom.shouldPowerOff(59999) && custom.shouldPowerOff(60000));
+    assert(DeviceSettings::decode(legacy.encode()).powerOffTimeout == 0);
+    assert((!DeviceSettings{0, 180, 1, 0, 6}.valid()));
     assert(custom.screenBrightness(7500) == 45 && custom.screenBrightness(15000) == 0);
     assert(custom.statusLight(true, false, false, 100));
     assert(custom.statusLight(false, false, false, 20));
     assert(!custom.statusLight(false, true, true, 21));
     assert(!custom.statusLight(false, true, true, -1));
     assert(!legacy.statusLight(true, true, true, 0));
-    assert((!DeviceSettings{3, 180, 1, 0}.valid()));
-    assert((!DeviceSettings{0, 15, 1, 0}.valid()));
-    assert((!DeviceSettings{0, 180, 5, 0}.valid()));
-    assert((!DeviceSettings{0, 180, 1, 32}.valid()));
+    assert((!DeviceSettings{3, 180, 1, 0, 0}.valid()));
+    assert((!DeviceSettings{0, 15, 1, 0, 0}.valid()));
+    assert((!DeviceSettings{0, 180, 5, 0, 0}.valid()));
+    assert((!DeviceSettings{0, 180, 1, 32, 0}.valid()));
 }

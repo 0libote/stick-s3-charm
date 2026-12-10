@@ -37,6 +37,22 @@ struct StickSettings: Equatable {
         }
     }
 
+    enum PowerOffTimeout: UInt8, CaseIterable, Identifiable {
+        case never, minute1, minutes5, minutes15, minutes30, hour1
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .never: "Never"
+            case .minute1: "1 minute"
+            case .minutes5: "5 minutes"
+            case .minutes15: "15 minutes"
+            case .minutes30: "30 minutes"
+            case .hour1: "1 hour"
+            }
+        }
+    }
+
     enum LightCondition: String, CaseIterable, Identifiable {
         case listening = "Listening"
         case sending = "Sending to phone"
@@ -58,13 +74,18 @@ struct StickSettings: Equatable {
     var brightness: UInt8
     var timeout: ScreenTimeout
     var flags: UInt8
+    var powerOffTimeout: PowerOffTimeout = .never
 
     var animates: Bool {
         get { flags & 1 != 0 }
         set { flags = newValue ? flags | 1 : flags & ~1 }
     }
 
-    var command: Data { Data([mode.rawValue, brightness, timeout.rawValue, flags]) }
+    func command(includePowerOff: Bool) -> Data {
+        var data = Data([mode.rawValue, brightness, timeout.rawValue, flags])
+        if includePowerOff { data.append(powerOffTimeout.rawValue) }
+        return data
+    }
 
     static func legacy(mode: TalkMode, saving: Bool) -> Self {
         Self(mode: mode, brightness: saving ? 65 : 100, timeout: saving ? .seconds30 : .never, flags: saving ? 0 : 1)
@@ -81,6 +102,7 @@ struct CharmDeviceInfo {
     let version: Version
     let settings: StickSettings
     let supportsCustomSettings: Bool
+    let supportsPowerOff: Bool
     var talkMode: TalkMode { settings.mode }
     var powerSaving: Bool { settings.timeout != .never }
     let recordings: UInt32
@@ -89,17 +111,21 @@ struct CharmDeviceInfo {
 
     init?(_ data: Data) {
         let bytes = Array(data)
-        guard [13, 16, 17].contains(bytes.count),
+        guard [13, 16, 17, 18].contains(bytes.count),
               let mode = TalkMode(rawValue: bytes[3]), bytes[4] <= 1 else { return nil }
         supportsCustomSettings = bytes.count >= 16
+        supportsPowerOff = bytes.count == 18
         if supportsCustomSettings {
             guard bytes[13] >= 16, let timeout = StickSettings.ScreenTimeout(rawValue: bytes[14]),
                   bytes[15] & 0xe0 == 0 else { return nil }
-            settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout, flags: bytes[15])
+            let powerOffValue = supportsPowerOff ? bytes[17] : 0
+            guard let powerOff = StickSettings.PowerOffTimeout(rawValue: powerOffValue) else { return nil }
+            settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout,
+                                     flags: bytes[15], powerOffTimeout: powerOff)
         } else {
             settings = .legacy(mode: mode, saving: bytes[4] == 1)
         }
-        batteryPercent = bytes.count == 17 && bytes[16] <= 100 ? Int(bytes[16]) : nil
+        batteryPercent = bytes.count >= 17 && bytes[16] <= 100 ? Int(bytes[16]) : nil
         version = Version(components: bytes.prefix(3).map(Int.init))
         recordings = bytes[5..<9].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
         audioErrors = bytes[9..<13].reversed().reduce(0) { ($0 << 8) | UInt32($1) }

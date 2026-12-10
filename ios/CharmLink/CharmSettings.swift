@@ -5,7 +5,7 @@ private struct CharmVersions: Decodable {
     let firmware: Version
     let bridge: Version
 
-    static let bundled = Self(app: Version("1.2.0")!, firmware: Version("1.2.2")!, bridge: Version("1.1.0")!)
+    static let bundled = Self(app: Version("1.2.1")!, firmware: Version("1.2.4")!, bridge: Version("1.1.0")!)
     static let source = URL(string: "https://raw.githubusercontent.com/0libote/stick-s3-charm/main/versions.json")!
 }
 
@@ -81,6 +81,14 @@ struct CharmSettingsView: View {
                         }
                         .disabled(charm.applyingSettings)
                         Text(info.talkMode.instruction).font(.subheadline).foregroundStyle(.secondary)
+                        if info.supportsPowerOff {
+                            Picker("Auto power off", selection: setting(info, \.powerOffTimeout)) {
+                                ForEach(StickSettings.PowerOffTimeout.allCases) { Text($0.title).tag($0) }
+                            }
+                            .disabled(charm.applyingSettings)
+                            Text("Powers off after inactivity. Press the side power button to turn the Stick back on.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                         if !info.supportsCustomSettings {
                             Toggle("Power saving", isOn: Binding(
                                 get: { info.powerSaving },

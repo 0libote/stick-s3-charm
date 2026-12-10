@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 #include <mutex>
 #include "device_settings.h"
+#include "battery_estimate.h"
 #include <Preferences.h>
 
 namespace {
@@ -17,10 +18,12 @@ constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
-constexpr uint8_t firmwareVersion[] = {1, 2, 2};
+constexpr uint8_t firmwareVersion[] = {1, 2, 4};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
+// Bit 7 of the talk-mode byte is unused in persisted settings.
+constexpr uint32_t preservePowerOff = 1U << 7;
 std::atomic<uint32_t> pendingSettings{noSettings};
 bool latchedRecording = false;
 bool recordingStopped = false;
@@ -36,7 +39,8 @@ constexpr uint16_t readyColor = 0xA6DF;
 constexpr uint16_t background = 0x0863;
 constexpr uint32_t transferIdleMs = 12000;
 constexpr uint32_t sentDisplayMs = 1500;
-constexpr uint32_t batteryPollMs = 2000;
+constexpr uint32_t batteryPollMs = 5000;
+constexpr uint32_t panelWakeMs = 120;
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
 BLECharacteristic *tapCharacteristic;
@@ -46,6 +50,8 @@ uint8_t tapCount = 0;
 uint32_t tappedAt = 0;
 bool hasTapped = false;
 int batteryPercent = -1;
+int rawBatteryPercent = -1;
+charm::BatteryEstimate batteryEstimate;
 int appliedLedState = -1;
 int appliedBrightness = -1;
 
@@ -105,21 +111,31 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
         }
         if (bytes.size() == 2 && static_cast<uint8_t>(bytes[0]) <= Both &&
             static_cast<uint8_t>(bytes[1]) <= 1) {
-            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode();
-        } else if (bytes.size() == 4) {
-            const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]), uint8_t(bytes[3])};
-            if (settings.valid()) pendingSettings = settings.encode();
+            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff;
+        } else if (bytes.size() == 4 || bytes.size() == 5) {
+            const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]),
+                uint8_t(bytes[3]), bytes.size() == 5 ? uint8_t(bytes[4]) : uint8_t(0)};
+            if (settings.valid()) pendingSettings = settings.encode() | (bytes.size() == 4 ? preservePowerOff : 0);
         }
     }
 };
 
 SettingsCallbacks settingsCallbacks;
 
+int sampleBattery() {
+    rawBatteryPercent = M5.Power.getBatteryLevel();
+    m5::M5PM1_Class::pwr_src_t source;
+    const bool batteryOnly = M5.getBoard() == m5::board_t::board_M5StickS3
+        && M5.Power.M5pm1.getPowerSource(&source)
+        && source == m5::M5PM1_Class::battery;
+    return batteryEstimate.update(rawBatteryPercent, batteryOnly);
+}
+
 void publishDeviceInfo() {
     uint8_t info[] = {firmwareVersion[0], firmwareVersion[1], firmwareVersion[2],
         deviceSettings.talkMode, uint8_t(deviceSettings.timeout != 0), 0, 0, 0, 0, 0, 0, 0, 0,
         deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
-        static_cast<uint8_t>(batteryPercent < 0 ? UINT8_MAX : batteryPercent)};
+        static_cast<uint8_t>(batteryPercent < 0 ? UINT8_MAX : batteryPercent), deviceSettings.powerOffTimeout};
     memcpy(info + 5, &recordings, sizeof(recordings));
     memcpy(info + 9, &audioErrors, sizeof(audioErrors));
     deviceInfoCharacteristic->setValue(info, sizeof(info));
@@ -175,10 +191,11 @@ void updateUsb(uint32_t now) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
-                appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()));
+                appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
+                rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout);
         } else if (command == 'C') {
             if (!clipReadyForUsb) {
                 Serial.println("CHARM WAIT");
@@ -418,8 +435,10 @@ void drawFace(uint32_t now) {
 void setup() {
     auto config = M5.config();
     config.internal_spk = false;
+    config.internal_imu = false;
     M5.begin(config);
-    batteryPercent = min(100, M5.Power.getBatteryLevel());
+    setCpuFrequencyMhz(160);
+    batteryPercent = sampleBattery();
     Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(20);
@@ -483,23 +502,17 @@ void loop() {
     updateAudio(now);
     updateUsb(now);
 
-    static uint32_t lastBatteryPoll = 0;
-    if (now - lastBatteryPoll >= batteryPollMs) {
-        lastBatteryPoll = now;
-        const int level = min(100, M5.Power.getBatteryLevel());
-        if (level != batteryPercent) {
-            batteryPercent = level;
-            publishDeviceInfo();
-        }
-    }
-
-    const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased();
+    const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased()
+        || M5.BtnB.isPressed() || M5.BtnB.wasReleased();
     bool settingsChanged = false;
     if (audioState == AudioState::Idle && !buttonActivity) {
         const uint32_t settings = pendingSettings.exchange(noSettings);
         if (settings != noSettings) {
-            if (settings != deviceSettings.encode() && preferences.putUInt("device", settings) == sizeof(settings)) {
-                deviceSettings = charm::DeviceSettings::decode(settings);
+            auto next = charm::DeviceSettings::decode(settings & ~preservePowerOff);
+            if (settings & preservePowerOff) next.powerOffTimeout = deviceSettings.powerOffTimeout;
+            const uint32_t encoded = next.encode();
+            if (encoded != deviceSettings.encode() && preferences.putUInt("device", encoded) == sizeof(encoded)) {
+                deviceSettings = next;
                 settingsChanged = true;
             }
             publishDeviceInfo();
@@ -528,17 +541,45 @@ void loop() {
         now - audioStateSince < sentDisplayMs) {
         lastActivity = now;
     }
-    const uint8_t brightness = deviceSettings.screenBrightness(now - lastActivity);
+    const uint32_t inactiveFor = now - lastActivity;
+    if (deviceSettings.shouldPowerOff(inactiveFor)) {
+        lastActivity = now;
+        M5.Power.powerOff();
+    }
+    const uint8_t brightness = deviceSettings.screenBrightness(inactiveFor);
+    static uint32_t lastBatteryPoll = 0;
+    if (audioState == AudioState::Idle && !transferring && now - lastBatteryPoll >= batteryPollMs) {
+        lastBatteryPoll = now;
+        const int level = sampleBattery();
+        if (level != batteryPercent) {
+            batteryPercent = level;
+            publishDeviceInfo();
+        }
+    }
+
+    const bool idle = brightness == 0 && !buttonActivity && audioState == AudioState::Idle && !transferring;
+    const uint32_t targetCpuMHz = idle ? 80 : 160;
+    if (getCpuFrequencyMhz() != targetCpuMHz) setCpuFrequencyMhz(targetCpuMHz);
+
+    static uint32_t panelWokeAt = 0;
     const bool brightnessChanged = brightness != appliedBrightness;
     if (brightnessChanged) {
-        M5.Display.setBrightness(brightness);
+        if (!brightness) M5.Display.sleep();
+        else {
+            if (appliedBrightness == 0) {
+                M5.Display.wakeup();
+                panelWokeAt = now;
+            }
+            M5.Display.setBrightness(brightness);
+        }
         appliedBrightness = brightness;
     }
     static uint32_t lastFrame = 0;
-    const uint32_t frameInterval = deviceSettings.flags & charm::animation ? 33 : 200;
-    if (brightness && (brightnessChanged || now - lastFrame >= frameInterval)) {
+    const uint32_t frameInterval = deviceSettings.flags & charm::animation ? 66 : 250;
+    if (brightness && now - panelWokeAt >= panelWakeMs &&
+        (brightnessChanged || lastFrame < panelWokeAt || now - lastFrame >= frameInterval)) {
         lastFrame = now;
         drawFace(now);
     }
-    delay(audioState == AudioState::Idle && !transferring ? 12 : 5);
+    delay(idle ? 20 : audioState == AudioState::Idle && !transferring ? 12 : 5);
 }
