@@ -540,6 +540,11 @@ private struct CharmLinkView: View {
                     Label(charm.status, systemImage: charm.connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
+                    if charm.connected, let percent = charm.deviceInfo?.batteryPercent {
+                        Label("Stick battery \(percent)%", systemImage: "battery.\(min(100, ((percent + 12) / 25) * 25))percent")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(percent <= 20 ? Color.orange : CharmPalette.accent)
+                    }
                     if let lastTap = charm.lastTap {
                         Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
                               systemImage: "hand.tap")

@@ -5,7 +5,7 @@ private struct CharmVersions: Decodable {
     let firmware: Version
     let bridge: Version
 
-    static let bundled = Self(app: Version("1.2.0")!, firmware: Version("1.2.1")!, bridge: Version("1.1.0")!)
+    static let bundled = Self(app: Version("1.2.0")!, firmware: Version("1.2.2")!, bridge: Version("1.1.0")!)
     static let source = URL(string: "https://raw.githubusercontent.com/0libote/stick-s3-charm/main/versions.json")!
 }
 

@@ -17,7 +17,7 @@ constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
-constexpr uint8_t firmwareVersion[] = {1, 2, 1};
+constexpr uint8_t firmwareVersion[] = {1, 2, 2};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -118,7 +118,8 @@ SettingsCallbacks settingsCallbacks;
 void publishDeviceInfo() {
     uint8_t info[] = {firmwareVersion[0], firmwareVersion[1], firmwareVersion[2],
         deviceSettings.talkMode, uint8_t(deviceSettings.timeout != 0), 0, 0, 0, 0, 0, 0, 0, 0,
-        deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags};
+        deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
+        static_cast<uint8_t>(batteryPercent < 0 ? UINT8_MAX : batteryPercent)};
     memcpy(info + 5, &recordings, sizeof(recordings));
     memcpy(info + 9, &audioErrors, sizeof(audioErrors));
     deviceInfoCharacteristic->setValue(info, sizeof(info));
@@ -485,7 +486,11 @@ void loop() {
     static uint32_t lastBatteryPoll = 0;
     if (now - lastBatteryPoll >= batteryPollMs) {
         lastBatteryPoll = now;
-        batteryPercent = min(100, M5.Power.getBatteryLevel());
+        const int level = min(100, M5.Power.getBatteryLevel());
+        if (level != batteryPercent) {
+            batteryPercent = level;
+            publishDeviceInfo();
+        }
     }
 
     const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased();
