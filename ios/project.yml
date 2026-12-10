@@ -1,0 +1,19 @@
+name: CharmLink
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  CharmLink:
+    type: application
+    platform: iOS
+    sources: [CharmLink]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: personal.sticks3.charmlink
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Charm Link
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Charm Link uses Bluetooth to control your Stick S3 and receive button presses.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        SWIFT_VERSION: "5.0"

@@ -1,0 +1,136 @@
+#include <Arduino.h>
+#include <BLE2902.h>
+#include <BLEDevice.h>
+#include <M5Unified.h>
+#include <atomic>
+
+namespace {
+constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
+constexpr char moodId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A02";
+constexpr char tapId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A03";
+
+enum Mood : uint8_t { Ready, Working, Done, MoodCount };
+const char *const moodNames[] = {"Ready", "Working", "Done"};
+constexpr uint16_t moodColors[] = {0xA6DF, 0xFD0F, 0x7FF6};
+constexpr uint16_t background = 0x0863;
+std::atomic<int> pendingMood{-1};
+std::atomic<bool> linked{false};
+std::atomic<bool> restartAdvertising{false};
+BLECharacteristic *moodCharacteristic;
+BLECharacteristic *tapCharacteristic;
+M5Canvas frame(&M5.Display);
+Mood mood = Ready;
+uint8_t tapCount = 0;
+uint32_t tappedAt = 0;
+bool hasTapped = false;
+
+class ConnectionCallbacks : public BLEServerCallbacks {
+    void onConnect(BLEServer *) override { linked = true; }
+
+    void onDisconnect(BLEServer *) override {
+        linked = false;
+        pendingMood = -1;
+        restartAdvertising = true;
+    }
+};
+
+class MoodCallbacks : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic *characteristic) override {
+        const auto value = characteristic->getValue();
+        if (value.size() == 1 && static_cast<uint8_t>(value[0]) < MoodCount) {
+            pendingMood = static_cast<uint8_t>(value[0]);
+        }
+    }
+};
+
+ConnectionCallbacks connectionCallbacks;
+MoodCallbacks moodCallbacks;
+
+void setMood(Mood nextMood) {
+    mood = nextMood;
+    uint8_t value = mood;
+    moodCharacteristic->setValue(&value, 1);
+    if (linked) moodCharacteristic->notify();
+}
+
+void drawFace(uint32_t now) {
+    frame.fillScreen(background);
+    frame.setTextDatum(middle_center);
+    frame.setTextSize(1);
+    frame.setTextColor(linked ? 0x7FF6 : 0xBDF7);
+    frame.drawString(linked ? "PHONE LINKED" : "CHARM", 67, 29);
+
+    const int y = 103 + static_cast<int>(sin(now / 400.0f) * 4);
+    const uint16_t color = moodColors[mood];
+    frame.drawCircle(67, y, 45, color);
+    frame.fillCircle(67, y, 38, color);
+    const int eyeHeight = now % 3200 < 130 ? 1 : 5;
+    frame.fillEllipse(54, y - 4, 3, eyeHeight, background);
+    frame.fillEllipse(80, y - 4, 3, eyeHeight, background);
+    frame.drawLine(61, y + 10, 67, y + 13, background);
+    frame.drawLine(67, y + 13, 73, y + 10, background);
+
+    frame.setTextColor(color);
+    frame.setTextSize(2);
+    frame.drawString(moodNames[mood], 67, 177);
+    frame.setTextSize(1);
+    frame.setTextColor(0xBDF7);
+    const bool recentTap = hasTapped && now - tappedAt < 1200;
+    frame.drawString(linked ? (recentTap ? "TAP SENT" : "PRESS TO PING") : "PRESS TO CHANGE", 67, 214);
+    frame.pushSprite(0, 0);
+}
+}
+
+void setup() {
+    M5.begin(M5.config());
+    M5.Display.setRotation(0);
+    M5.Display.setBrightness(100);
+    frame.createSprite(M5.Display.width(), M5.Display.height());
+
+    BLEDevice::init("Charm");
+    auto *server = BLEDevice::createServer();
+    server->setCallbacks(&connectionCallbacks);
+    auto *service = server->createService(serviceId);
+    moodCharacteristic = service->createCharacteristic(
+        moodId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
+            BLECharacteristic::PROPERTY_NOTIFY);
+    moodCharacteristic->setCallbacks(&moodCallbacks);
+    moodCharacteristic->addDescriptor(new BLE2902());
+    tapCharacteristic = service->createCharacteristic(tapId, BLECharacteristic::PROPERTY_NOTIFY);
+    tapCharacteristic->addDescriptor(new BLE2902());
+    setMood(Ready);
+    service->start();
+
+    auto *advertising = BLEDevice::getAdvertising();
+    advertising->addServiceUUID(serviceId);
+    advertising->setScanResponse(true);
+    advertising->start();
+}
+
+void loop() {
+    M5.update();
+    if (restartAdvertising.exchange(false)) BLEDevice::startAdvertising();
+
+    const int requestedMood = pendingMood.exchange(-1);
+    if (requestedMood >= 0) setMood(static_cast<Mood>(requestedMood));
+
+    const uint32_t now = millis();
+    if (M5.BtnA.wasPressed()) {
+        if (linked) {
+            tappedAt = now;
+            hasTapped = true;
+            ++tapCount;
+            tapCharacteristic->setValue(&tapCount, 1);
+            tapCharacteristic->notify();
+        } else {
+            setMood(static_cast<Mood>((mood + 1) % MoodCount));
+        }
+    }
+
+    static uint32_t lastFrame = 0;
+    if (now - lastFrame >= 33) {
+        lastFrame = now;
+        drawFace(now);
+    }
+    delay(5);
+}
