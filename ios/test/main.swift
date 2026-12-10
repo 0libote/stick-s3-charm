@@ -44,3 +44,12 @@ invalidAvatar.pixels[0] = "????????????"
 precondition((try? CharmAvatar.read(JSONEncoder().encode(invalidAvatar))) == nil)
 let avatarInfo = CharmDeviceInfo(Data(batteryReport + [62, 3, 0xfa, 0xd4]))!
 precondition(avatarInfo.supportsPowerOff && avatarInfo.batteryPercent == 62 && avatarInfo.avatarChecksum == 0xd4fa)
+
+// The firmware test encodes this wire vector. Split it across reads to check decoder state.
+let encodedAudio = Data([0x70, 0x7f, 0x7f, 0x5f, 0x0a])
+var audioDecoder = StickAudioDecoder(format: .imaAdpcm)
+let firstAudio = audioDecoder.decode(encodedAudio.prefix(2))
+let lastAudio = audioDecoder.decode(encodedAudio.dropFirst(2))
+precondition(firstAudio + lastAudio == [0, 11, -19, 44, -92, 201, -430, 565, -97, 23])
+var legacyAudioDecoder = StickAudioDecoder(format: .muLaw)
+precondition(legacyAudioDecoder.decode(Data([0xff, 0x00, 0x80])) == [0, -32124, 32124])

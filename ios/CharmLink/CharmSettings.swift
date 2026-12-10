@@ -57,6 +57,7 @@ final class CharmDiagnostics: ObservableObject {
 
 struct CharmSettingsView: View {
     @ObservedObject var charm: CharmConnection
+    @ObservedObject var voice: CharmVoice
     @ObservedObject var delivery: CharmDelivery
     @ObservedObject var diagnostics: CharmDiagnostics
     @State private var latest = CharmVersions.bundled
@@ -116,6 +117,42 @@ struct CharmSettingsView: View {
                         Label("Avatars", systemImage: "face.smiling")
                     }
                 }
+                #if canImport(Voz)
+                Section("Transcription") {
+                    Picker("Engine", selection: Binding(
+                        get: { voice.vozEnabled },
+                        set: { useVoz in
+                            if useVoz { voice.prepareVoz(select: true) }
+                            else { voice.useAppleSpeech() }
+                        }
+                    )) {
+                        Text("Apple Speech").tag(false)
+                        Text("Voz (Recommended)").tag(true)
+                    }
+                    .disabled(voice.tryingVoz)
+                    Text("Voz transcribes live on your iPhone and reviews short recordings in full when you release. It needs a one-time download of about 337 MB.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if let progress = voice.vozProgress {
+                        ProgressView(value: progress) {
+                            Text(voice.vozStatus ?? "Downloading Voz…")
+                        } currentValueLabel: {
+                            Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                        }
+                    } else if let status = voice.vozStatus {
+                        Text(status).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if voice.testArmed {
+                        Button("Cancel test", action: voice.disarmTest)
+                        Text("Open the Charm tab and record within two minutes.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Button("Test Apple Speech and Voz") { voice.prepareVoz(select: false) }
+                            .disabled(voice.tryingVoz || !charm.connected)
+                        Text("Compare both engines on one recording. Automatic delivery is paused for that recording.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                #endif
                 Section("Private Dot bridge") {
                     NavigationLink {
                         CharmDeliverySettings(delivery: delivery)

@@ -35,6 +35,8 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     private let chunkBytes = 480
     private var clipData: CBCharacteristic?
+    private var requestingWideband = false
+    private var requestedWideband = false
     private var transfer: VoiceTransfer?
     private var lastStreamGeneration: UInt32?
     private var transferTimeout: DispatchWorkItem?
@@ -224,6 +226,8 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         dedicatedSettingsControl = nil
         pendingDeviceInfo.removeAll()
         clipData = nil
+        requestingWideband = false
+        requestedWideband = false
         lastStreamGeneration = nil
         discovering = false
         if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
@@ -446,6 +450,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             }
             deviceInfoStatus = nil
             deviceInfo = info
+            requestWidebandIfReady()
             if let expectedSettings, info.settings == expectedSettings {
                 finishSettings(nil)
             }
@@ -481,20 +486,43 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
                 }
             }
         } else if characteristic.uuid == clipDataID {
+            if requestingWideband {
+                requestingWideband = false
+                advanceTransfer(characteristic)
+                return
+            }
             guard transfer != nil else { return }
             if error == nil { peripheral.readValue(for: characteristic) }
             else { failTransfer("Couldn’t request audio. Check Bluetooth pairing and try again.") }
         }
     }
 
+    private func requestWidebandIfReady() {
+        guard !requestedWideband, transfer == nil, let peripheral, let clipData,
+              let deviceInfo, deviceInfo.version >= Version(components: [1, 4, 0]) else { return }
+        requestedWideband = true
+        requestingWideband = true
+        var command = Data()
+        command.appendLittleEndian(UInt32(0))
+        command.appendLittleEndian(StickAudioFormat.imaAdpcm.rawValue)
+        peripheral.writeValue(command, for: clipData, type: .withResponse)
+    }
+
     private func startTransfer(_ info: Data) {
-        guard let clipData, info.count == 8 || info.count == 12 else { return }
+        guard let clipData, [8, 12, 16].contains(info.count) else { return }
         func field(_ offset: Int) -> UInt32 {
             info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
         let generation = field(0)
         let length = Int(field(4))
-        let live = info.count == 12
+        let live = info.count >= 12
+        let format: StickAudioFormat
+        if info.count == 16 {
+            guard field(12) == StickAudioFormat.imaAdpcm.rawValue else { return }
+            format = .imaAdpcm
+        } else {
+            format = .muLaw
+        }
         let state = live ? field(8) : 1
         guard generation > 0 else { return }
         if live {
@@ -508,17 +536,17 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             guard length > 0, length <= CharmVoice.maxClipBytes, length.isMultiple(of: 2) else { return }
         }
         if let transfer {
-            guard transfer.generation == generation, transfer.live == live, length >= transfer.length else { return }
+            guard transfer.generation == generation, transfer.live == live, transfer.format == format, length >= transfer.length else { return }
             transfer.length = length
             transfer.complete = state == 1
         } else {
             guard !live || lastStreamGeneration != generation else { return }
             voice.cancel()
             diagnostics.record(.audioStarted)
-            transfer = VoiceTransfer(generation: generation, length: length, live: live, complete: state == 1)
+            transfer = VoiceTransfer(generation: generation, length: length, live: live, complete: state == 1, format: format)
             if live {
                 lastStreamGeneration = generation
-                voice.beginLive()
+                voice.beginLive(format: format)
             } else {
                 voice.status = "Receiving voice clip…"
             }
@@ -527,7 +555,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func advanceTransfer(_ characteristic: CBCharacteristic) {
-        guard let transfer, transfer.pendingBytes == 0 else { return }
+        guard !requestingWideband, let transfer, transfer.pendingBytes == 0 else { return }
         let remaining = transfer.length - transfer.offset
         if remaining == 0 && transfer.complete {
             transferTimeout?.cancel()
@@ -536,6 +564,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             diagnostics.record(.audioReceived)
             if transfer.live { voice.endLive() }
             else { voice.transcribe(transfer.audio) }
+            requestWidebandIfReady()
             return
         }
         if remaining > 0 {
@@ -578,7 +607,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         diagnostics.record(.audioFailed)
         transferTimeout?.cancel()
         transferTimeout = nil
-        if transfer?.live == true { voice.interruptLive() }
+        if transfer?.live == true { voice.interruptTransfer() }
         transfer = nil
         voice.status = message
     }
@@ -610,10 +639,12 @@ struct CharmLinkApp: App {
             TabView {
                 CharmLinkView(charm: charm)
                     .tabItem { Label("Charm", systemImage: "waveform") }
-                CharmSettingsView(charm: charm, delivery: charm.voice.delivery, diagnostics: charm.diagnostics)
+                CharmSettingsView(charm: charm, voice: charm.voice, delivery: charm.voice.delivery, diagnostics: charm.diagnostics)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }
-
+            #if canImport(Voz)
+            .task { charm.voice.restoreEnginePreference() }
+            #endif
         }
     }
 }
@@ -657,10 +688,9 @@ private struct CharmLinkView: View {
                     }
                 }
                 Section("Transcript") {
-                    VoiceResultView(voice: charm.voice, instruction: charm.connected ?
+                    CharmTranscriptView(voice: charm.voice, instruction: charm.connected ?
                         (charm.deviceInfo?.talkMode ?? .pushToTalk).instruction :
                         "Connect your Stick to record and transcribe on this iPhone.")
-                    CharmDeliveryStatus(delivery: charm.voice.delivery)
                 }
             }
             .listStyle(.insetGrouped)

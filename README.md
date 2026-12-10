@@ -33,11 +33,17 @@ open CharmLink.xcodeproj
 
 In Xcode, select your Apple account’s team under **Signing & Capabilities** and run Charm Link on your iPhone. This repository currently provides the iPhone app as a development build.
 
+### Voz development build
+
+With Xcode 26 or later, run `xcodegen generate --spec project-voz.yml` from `ios` to build the optional Voz integration for iOS 18 and later. On the phone, open **Settings → Transcription** to choose **Voz (Recommended)** for live dictation or tap **Test Apple Speech and Voz** to compare both engines. Settings shows progress during the roughly 337 MB first download. Once the test is ready, open the **Charm** tab and record within two minutes. Both engines show their results from the same recording, which stays out of the automatic delivery queue. The selected engine resumes for subsequent recordings. The app uses Voz by Desert Ant Labs only for streaming recordings. The standard project continues to use Apple Speech and supports iOS 17.
+
 ## First recording
 
 1. Open Charm Link, tap **Connect Stick S3**, and select your charm in Apple’s accessory picker on iOS 18 or later. On iOS 17, allow Bluetooth access. Charm Link remembers the Stick and reconnects until you tap **Disconnect**.
 2. With Charm Link open for the first recording, hold the blue button until **Listening** appears, speak, then release. Allow Speech Recognition if prompted. With streaming firmware, the transcript appears in short segments while you speak. The Stick sends any remaining audio when you release the button. There is no five-second cutoff in Bluetooth streaming mode.
 3. Read the transcript in Charm Link, use **Copy** to paste it somewhere yourself, or use **Share** to choose a destination from the iOS share sheet. Charm Link displays the latest transcript in memory. Copy or share it before recording another clip if you want to keep it.
+
+With firmware 1.4.0 and an updated Charm Link, Bluetooth capture uses 16 kHz mono IMA ADPCM at the same 64 kbps audio payload rate. The app and Stick fall back to 8 kHz μ-law when paired with an older build. USB capture still uses PCM.
 
 Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Recording travels over Bluetooth, and transcription runs on the iPhone when on-device recognition is available for its language. For optional hands-free delivery to an existing Dot, see the [private self-hosted bridge](self-hosted/README.md).
 
@@ -57,12 +63,14 @@ The battery reading is a filtered voltage estimate. The Stick samples between re
 
 The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. Firmware 1.2.3 also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript.
 
-To check the settings logic on a Mac from the repository root:
+To check settings and audio compatibility on a Mac from the repository root:
 
 ```sh
 clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/device_settings.cpp -o /tmp/charm-settings-fw-test
 /tmp/charm-settings-fw-test
-swiftc ios/CharmLink/StickSettings.swift ios/CharmLink/CharmAvatar.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
+clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/ima_adpcm.cpp -o /tmp/charm-adpcm-test
+/tmp/charm-adpcm-test
+swiftc ios/CharmLink/StickSettings.swift ios/CharmLink/CharmAvatar.swift ios/CharmLink/StickAudio.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
 /tmp/charm-settings-ios-test
 ```
 

@@ -1,0 +1,17 @@
+include:
+  - project.yml
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  DesertAnt:
+    url: https://github.com/Desert-Ant-Labs/desert-ant-core.git
+    exactVersion: 6.0.0
+targets:
+  CharmLink:
+    settings:
+      base:
+        CURRENT_PROJECT_VERSION: "19"
+    dependencies:
+      - package: DesertAnt
+        product: Voz

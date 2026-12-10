@@ -9,6 +9,7 @@
 #include "device_settings.h"
 #include "battery_estimate.h"
 #include "avatar.h"
+#include "ima_adpcm.h"
 #include <Preferences.h>
 
 namespace {
@@ -19,7 +20,7 @@ constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
-constexpr uint8_t firmwareVersion[] = {1, 3, 0};
+constexpr uint8_t firmwareVersion[] = {1, 4, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -60,9 +61,15 @@ int appliedLedState = -1;
 int appliedBrightness = -1;
 
 constexpr uint32_t holdToRecordMs = 300;
-// One byte per sample keeps the existing BLE read/write transport usable live.
-constexpr uint32_t sampleRate = 8000;
-constexpr size_t chunkSamples = sampleRate / 50;
+// Both formats use 160 bytes per 20 ms of audio.
+constexpr uint32_t legacySampleRate = 8000;
+constexpr uint32_t widebandSampleRate = 16000;
+constexpr size_t chunkSamples = widebandSampleRate / 50;
+constexpr size_t encodedChunkBytes = legacySampleRate / 50;
+constexpr uint32_t requestWideband = widebandSampleRate; // Reserved generation 0.
+std::atomic<bool> widebandRequested{false};
+bool widebandRecording = false;
+charm::ImaAdpcm encoder;
 constexpr size_t ringBytes = bleChunkBytes * 200;
 enum class AudioState { Idle, Recording, Error };
 AudioState audioState = AudioState::Idle;
@@ -96,6 +103,7 @@ class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
 
     void onDisconnect(BLEServer *) override {
+        widebandRequested = false;
         linked = false;
         restartAdvertising = true;
     }
@@ -170,6 +178,7 @@ class ClipCallbacks : public BLECharacteristicCallbacks {
         if (bytes.size() != 2 * sizeof(uint32_t)) return;
         memcpy(&requestedGeneration, bytes.data(), sizeof(uint32_t));
         memcpy(&requestedOffset, bytes.data() + sizeof(uint32_t), sizeof(uint32_t));
+        if (requestedGeneration == 0 && requestedOffset == requestWideband) widebandRequested = true;
     }
 
     void onRead(BLECharacteristic *characteristic) override {
@@ -207,12 +216,14 @@ void updateUsb(uint32_t now) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
                 rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout,
-                static_cast<unsigned>(charm::avatarChecksum(avatar)));
+                static_cast<unsigned>(charm::avatarChecksum(avatar)),
+                static_cast<unsigned>(widebandRecording ? widebandSampleRate : legacySampleRate),
+                static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors));
         } else if (command == 'C') {
             if (!clipReadyForUsb) {
                 Serial.println("CHARM WAIT");
@@ -251,14 +262,15 @@ uint8_t encodeSample(int16_t sample) {
 }
 
 void announceAudio() {
-    uint32_t info[3];
+    uint32_t info[4];
     {
         std::lock_guard<std::mutex> lock(clipMutex);
         info[0] = clipGeneration;
         info[1] = streamState == 0 ? publishedClipBytes / bleChunkBytes * bleChunkBytes : publishedClipBytes;
         info[2] = streamState;
+        info[3] = widebandRecording ? widebandSampleRate : 0;
     }
-    clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), sizeof(info));
+    clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), info[3] ? sizeof(info) : 3 * sizeof(uint32_t));
     if (linked) clipInfoCharacteristic->notify();
 }
 
@@ -294,6 +306,8 @@ void updateAudio(uint32_t now) {
             bleBytesServed = 0;
             clipActivityAt = now;
             streamState = 0;
+            widebandRecording = widebandRequested;
+            encoder = {};
         }
         audioState = AudioState::Recording;
         ++recordings;
@@ -335,12 +349,20 @@ void updateAudio(uint32_t now) {
         micHead = (micHead + 1) % 2;
         --micPending;
         std::lock_guard<std::mutex> lock(clipMutex);
-        if (publishedClipBytes > UINT32_MAX - chunkSamples ||
-            publishedClipBytes - bleBytesServed + chunkSamples > ringBytes) {
+        if (publishedClipBytes > UINT32_MAX - encodedChunkBytes ||
+            publishedClipBytes - bleBytesServed + encodedChunkBytes > ringBytes) {
             interrupted = true;
         } else {
-            for (auto sample : samples) {
-                audioRing[publishedClipBytes % ringBytes] = encodeSample(sample);
+            for (size_t i = 0; i < encodedChunkBytes; ++i) {
+                uint8_t encoded;
+                if (widebandRecording) {
+                    const auto low = encoder.encode(samples[2 * i]);
+                    const auto high = encoder.encode(samples[2 * i + 1]);
+                    encoded = low | (high << 4);
+                } else {
+                    encoded = encodeSample(samples[i]);
+                }
+                audioRing[publishedClipBytes % ringBytes] = encoded;
                 ++publishedClipBytes;
             }
         }
@@ -348,7 +370,8 @@ void updateAudio(uint32_t now) {
 
     if (!interrupted && keepRecording) {
         while (micPending < 2) {
-            if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], chunkSamples, sampleRate)) {
+            if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], widebandRecording ? chunkSamples : encodedChunkBytes,
+                               widebandRecording ? widebandSampleRate : legacySampleRate)) {
                 interrupted = true;
                 break;
             }
