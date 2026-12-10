@@ -2,9 +2,7 @@
 
 A pocket companion inspired by Muse Charm, built with M5Stack Stick S3 firmware and a native iPhone controller called Charm Link.
 
-The Stick shows a blinking, floating face with three demo moods. Tap the front button to cycle moods while the Stick is offline. Connect from Charm Link to change the mood from your phone and see when you press the Stick's button. The phone also previews the moods on its own.
-
-With the phone linked, hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick shows the Bluetooth transfer percentage while Charm Link receives the recording for on-device transcription. The clip lives in memory and is overwritten by the next recording. The Stick shows its battery percentage in the top-right corner.
+The Stick shows a Ready face and battery percentage. Charm Link receives audio over Bluetooth and transcribes it on the iPhone while you speak.
 
 ## Firmware
 
@@ -41,11 +39,33 @@ In Xcode, select your Apple account’s team under **Signing & Capabilities** an
 2. With Charm Link open for the first recording, hold the blue button until **Listening** appears, speak, then release. Allow Speech Recognition if prompted. With streaming firmware, the transcript appears in short segments while you speak. The Stick sends any remaining audio when you release the button. There is no five-second cutoff in Bluetooth streaming mode.
 3. Read the transcript in Charm Link, use **Copy** to paste it somewhere yourself, or use **Share** to choose a destination from the iOS share sheet. Charm Link displays the latest transcript in memory. Copy or share it before recording another clip if you want to keep it.
 
-Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Recording travels over Bluetooth, and transcription runs on the iPhone when on-device recognition is available for its language. Ready, Working and Done are local demo moods. For optional hands-free delivery to an existing Dot, see the [private self-hosted bridge](self-hosted/README.md).
+Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Recording travels over Bluetooth, and transcription runs on the iPhone when on-device recognition is available for its language. For optional hands-free delivery to an existing Dot, see the [private self-hosted bridge](self-hosted/README.md).
+
+## Settings
+
+- **Talk mode** controls the blue button. **Push to talk** records while held. **Toggle** starts on one tap and stops on the next. **Both** supports a quick tap to toggle and a hold to record until release. The Stick remembers the setting across restarts.
+- **Display** lets you choose brightness, screen timeout, and whether the face animates. The backlight dims halfway to the selected timeout. The blue button wakes the screen and Bluetooth stays active.
+- **Green status light** can turn on while listening, sending to the phone, connected, or at 20% battery or less. You can combine conditions or leave all off. The Stick’s power controller handles the download-mode blink.
+- The Stick stores these choices across reboots. Firmware 1.2.0 adds the display and light controls. Older firmware still shows the Power saving switch.
+- **Software versions** compares the installed app, connected firmware, and paired bridge with the versions published in [versions.json](versions.json). **Check for updates** fetches that file and reads the bridge version using the phone’s existing credentials. If the repository is unavailable, the app shows the versions bundled with that build. Older firmware and bridges may show **Version unavailable**. Installation uses Xcode, PlatformIO, and the bridge’s existing deployment instructions.
+- **Diagnostics** keeps the last 100 timestamped stages on the phone and shows recording and audio-error counters since the Stick booted. Use **Share diagnostics** to export a report. It contains no transcripts, audio, or credentials.
+
+When publishing an update, keep the component’s reported version, the iOS bundled baseline, and `versions.json` in sync.
+
+The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript.
+
+To check the settings logic on a Mac from the repository root:
+
+```sh
+clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/device_settings.cpp -o /tmp/charm-settings-fw-test
+/tmp/charm-settings-fw-test
+swiftc ios/CharmLink/StickSettings.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
+/tmp/charm-settings-ios-test
+```
 
 ## Optional assistant handoff
 
-To use your Dot, copy the transcript, open the Dot tab in the ChatGPT iPhone app, and paste it into the conversation. Review the message before sending. The [private Dot beta](docs/dot-bridge.md) describes the separate MCP Events experiment and its current blocker. Sharing a transcript from Charm Link does not report delivery to an assistant.
+Pair and manage the [private self-hosted bridge](self-hosted/README.md) under **Settings → Private Dot bridge**. You can also copy a transcript and paste it into your Dot yourself.
 
 ## License
 

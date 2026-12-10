@@ -63,6 +63,11 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
     return attempts.find(result => result.status === 200).json();
   }
   const a = await phone();
+  assert.equal((await fetch("/device/version")).status, 405);
+  assert.equal((await post("/device/version", {})).status, 401);
+  const version = await post("/device/version", {}, a.token);
+  assert.equal(version.status, 200);
+  assert.deepEqual(await version.json(), { version: "1.1.0" });
   const b = await phone();
   const request = { requestId: randomUUID(), text: "Synthetic Charm test. ".repeat(4000).slice(0, 64000).trim() };
   const oversized = { requestId: randomUUID(), text: "é".repeat(32769) };
@@ -159,5 +164,6 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
   assert.deepEqual((await rpc("events/unsubscribe", unsubscribe)).result, {});
   assert.match((await rpc("tools/call", { name: "charm_bridge_status" })).result.content[0].text, /No .* subscription/);
   assert.equal((await post("/device/revoke", {}, a.token)).status, 200);
+  assert.equal((await post("/device/version", {}, a.token)).status, 401);
   assert.equal((await post("/transcripts", request, a.token)).status, 401);
 });

@@ -4,6 +4,7 @@ import { authenticateDevice, boundedText, createPairing, enqueue, json, owner, p
   maxTranscriptBodyBytes, randomToken, sameSecret, seconds, sha256, sweep, tokenFormat } from "./store.mjs";
 
 const scope = "charm.events";
+const bridgeVersion = "1.1.0";
 
 function allowedRedirect(raw) {
   try {
@@ -118,7 +119,7 @@ const defaultHandler = {
       return new Response("Unknown action.", { status: 400 });
     }
 
-    if (!["/device/pair", "/device/revoke", "/transcripts"].includes(pathname)) return json({ error: "not_found" }, 404);
+    if (!["/device/pair", "/device/revoke", "/device/version", "/transcripts"].includes(pathname)) return json({ error: "not_found" }, 404);
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (pathname === "/device/pair") {
       const data = JSON.parse(await boundedText(request, 1024));
@@ -128,6 +129,7 @@ const defaultHandler = {
 
     const device = await authenticateDevice(env.DB, request);
     if (!device) return json({ error: "device_unauthorized" }, 401);
+    if (pathname === "/device/version") return json({ version: bridgeVersion });
     if (pathname === "/device/revoke") {
       await revokeDevice(env.DB, device.id);
       return json({ revoked: true });

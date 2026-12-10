@@ -46,7 +46,10 @@ final class CharmDelivery: ObservableObject {
 
     private let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 
-    init() {
+    private let diagnostics: CharmDiagnostics
+
+    init(diagnostics: CharmDiagnostics) {
+        self.diagnostics = diagnostics
         loadDevice()
     }
 
@@ -259,14 +262,15 @@ final class CharmDelivery: ObservableObject {
                 if response.statusCode == 401 || response.statusCode == 403 {
                     setEnabled(false)
                     status = "Bridge rejected this phone. Re-pair it to send again."
+                    diagnostics.record(.bridgeFailed)
                     return
                 }
                 if response.statusCode == 200 || response.statusCode == 202 {
                     let reply = try JSONDecoder().decode(DeliveryReply.self, from: data)
                     switch reply.state {
-                    case "queued": status = "Queued by your bridge."
-                    case "delivered": status = "Bridge reports ChatGPT accepted this event."
-                    case "failed": status = "The bridge couldn’t deliver this transcript."
+                    case "queued": diagnostics.record(.bridgeQueued); status = "Queued by your bridge."
+                    case "delivered": diagnostics.record(.bridgeAccepted); status = "Bridge reports ChatGPT accepted this event."
+                    case "failed": diagnostics.record(.bridgeFailed); status = "The bridge couldn’t deliver this transcript."
                     default: throw URLError(.cannotParseResponse)
                     }
                     outbox.removeFirst()
@@ -277,12 +281,14 @@ final class CharmDelivery: ObservableObject {
                     outbox.removeFirst()
                     try? saveOutbox()
                     status = "Bridge rejected this transcript."
+                    diagnostics.record(.bridgeFailed)
                     continue
                 }
             } catch {
                 if Task.isCancelled { return }
             }
             status = "Queued on this iPhone. Retrying bridge delivery."
+            diagnostics.record(.bridgeRetry)
             try? await Task.sleep(for: .seconds(2 << first.attempts))
         }
     }
@@ -292,6 +298,14 @@ final class CharmDelivery: ObservableObject {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid
         }
+    }
+
+    func readVersion() async -> Version? {
+        guard let device else { return nil }
+        struct Reply: Decodable { let version: Version }
+        guard let (data, response) = try? await call(device.url, path: "device/version", body: Empty(), token: device.token),
+              response.statusCode == 200 else { return nil }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.version
     }
 
     private struct Empty: Encodable {}
@@ -312,13 +326,12 @@ final class CharmDelivery: ObservableObject {
 
 struct CharmDeliverySettings: View {
     @ObservedObject var delivery: CharmDelivery
-    @Environment(\.dismiss) private var dismiss
     @State private var url = ""
     @State private var code = ""
 
     var body: some View {
-        NavigationStack {
-            Form {
+        CharmPage(title: "Private Dot bridge") {
+            CharmCard {
                 if let id = delivery.deviceID {
                     Toggle("Send new transcripts automatically", isOn: Binding(
                         get: { delivery.enabled },
@@ -344,22 +357,19 @@ struct CharmDeliverySettings: View {
                 }
                 if let status = delivery.status { Text(status).foregroundStyle(.secondary) }
             }
-            .navigationTitle("Private Dot bridge")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .textFieldStyle(.roundedBorder)
         }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(CharmPalette.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 
-struct CharmDeliveryControls: View {
+struct CharmDeliveryStatus: View {
     @ObservedObject var delivery: CharmDelivery
-    @State private var settings = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button("Private Dot bridge") { settings = true }
-            if let status = delivery.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $settings) { CharmDeliverySettings(delivery: delivery) }
+        if let status = delivery.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
     }
 }

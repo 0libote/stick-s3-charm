@@ -36,7 +36,12 @@ final class CharmVoice: ObservableObject {
 
     @Published var status: String?
     @Published private(set) var transcript: String?
-    @MainActor lazy var delivery = CharmDelivery()
+    private let diagnostics: CharmDiagnostics
+    @MainActor lazy var delivery = CharmDelivery(diagnostics: diagnostics)
+
+    init(diagnostics: CharmDiagnostics) {
+        self.diagnostics = diagnostics
+    }
 
     private static let liveSampleRate: UInt32 = 8_000
     private static let segmentBytes = Int(liveSampleRate) * 4
@@ -106,6 +111,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func failLive(_ message: String) {
+        diagnostics.record(.transcriptionFailed)
         transcript = recognizedLive.isEmpty ? nil : recognizedLive
         interruptLive()
         status = message
@@ -119,6 +125,7 @@ final class CharmVoice: ObservableObject {
             interruptLive()
             transcript = text.isEmpty ? nil : text
             status = text.isEmpty ? "No speech recognized." : "Voice transcript"
+            diagnostics.record(text.isEmpty ? .transcriptionEmpty : .transcriptionComplete)
             if !text.isEmpty { Task { @MainActor in delivery.accept(text) } }
             return
         }
@@ -219,7 +226,10 @@ final class CharmVoice: ObservableObject {
                     self.transcript = result.bestTranscription.formattedString
                     self.status = self.transcript?.isEmpty == false ? "Voice transcript" : "No speech recognized."
                     if let text = self.transcript, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.diagnostics.record(.transcriptionComplete)
                         self.delivery.accept(text)
+                    } else {
+                        self.diagnostics.record(.transcriptionEmpty)
                     }
                     self.finish()
                 } else if error != nil {
@@ -234,6 +244,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        diagnostics.record(.transcriptionFailed)
         status = message
         finish()
     }
@@ -270,11 +281,12 @@ final class CharmVoice: ObservableObject {
 
 struct VoiceResultView: View {
     @ObservedObject var voice: CharmVoice
+    let instruction: String
     @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(voice.status ?? "Connect your Stick, then hold its blue button to record. Watch your transcript appear here while you speak.")
+            Text(voice.status ?? instruction)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 

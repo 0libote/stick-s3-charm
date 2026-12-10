@@ -6,34 +6,48 @@
 #include <atomic>
 #include <esp_heap_caps.h>
 #include <mutex>
+#include "device_settings.h"
+#include <Preferences.h>
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
-constexpr char moodId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A02";
+constexpr char compatibilitySettingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A02";
 constexpr char tapId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A03";
 constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
+constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
+constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
+constexpr uint8_t firmwareVersion[] = {1, 2, 1};
+enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
+charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
+constexpr uint32_t noSettings = UINT32_MAX;
+std::atomic<uint32_t> pendingSettings{noSettings};
+bool latchedRecording = false;
+bool recordingStopped = false;
+bool buttonAvailable = false;
+uint32_t recordings = 0;
+uint32_t audioErrors = 0;
+Preferences preferences;
+BLECharacteristic *compatibilitySettings;
+BLECharacteristic *deviceInfoCharacteristic;
 constexpr size_t bleChunkBytes = 480;
 
-enum Mood : uint8_t { Ready, Working, Done, MoodCount };
-const char *const moodNames[] = {"Ready", "Working", "Done"};
-constexpr uint16_t moodColors[] = {0xA6DF, 0xFD0F, 0x7FF6};
+constexpr uint16_t readyColor = 0xA6DF;
 constexpr uint16_t background = 0x0863;
 constexpr uint32_t transferIdleMs = 12000;
 constexpr uint32_t sentDisplayMs = 1500;
 constexpr uint32_t batteryPollMs = 2000;
-std::atomic<int> pendingMood{-1};
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
-BLECharacteristic *moodCharacteristic;
 BLECharacteristic *tapCharacteristic;
 BLECharacteristic *clipInfoCharacteristic;
 M5Canvas frame(&M5.Display);
-Mood mood = Ready;
 uint8_t tapCount = 0;
 uint32_t tappedAt = 0;
 bool hasTapped = false;
 int batteryPercent = -1;
+int appliedLedState = -1;
+int appliedBrightness = -1;
 
 constexpr uint32_t holdToRecordMs = 300;
 // One byte per sample keeps the existing BLE read/write transport usable live.
@@ -73,19 +87,47 @@ class ConnectionCallbacks : public BLEServerCallbacks {
 
     void onDisconnect(BLEServer *) override {
         linked = false;
-        pendingMood = -1;
         restartAdvertising = true;
     }
 };
 
-class MoodCallbacks : public BLECharacteristicCallbacks {
+class SettingsCallbacks : public BLECharacteristicCallbacks {
+    void onRead(BLECharacteristic *characteristic) override {
+        if (characteristic == compatibilitySettings) {
+            characteristic->setValue(deviceInfoCharacteristic->getValue());
+        }
+    }
+
     void onWrite(BLECharacteristic *characteristic) override {
-        const auto value = characteristic->getValue();
-        if (value.size() == 1 && static_cast<uint8_t>(value[0]) < MoodCount) {
-            pendingMood = static_cast<uint8_t>(value[0]);
+        const auto bytes = characteristic->getValue();
+        if (characteristic == compatibilitySettings) {
+            characteristic->setValue(deviceInfoCharacteristic->getValue());
+        }
+        if (bytes.size() == 2 && static_cast<uint8_t>(bytes[0]) <= Both &&
+            static_cast<uint8_t>(bytes[1]) <= 1) {
+            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode();
+        } else if (bytes.size() == 4) {
+            const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]), uint8_t(bytes[3])};
+            if (settings.valid()) pendingSettings = settings.encode();
         }
     }
 };
+
+SettingsCallbacks settingsCallbacks;
+
+void publishDeviceInfo() {
+    uint8_t info[] = {firmwareVersion[0], firmwareVersion[1], firmwareVersion[2],
+        deviceSettings.talkMode, uint8_t(deviceSettings.timeout != 0), 0, 0, 0, 0, 0, 0, 0, 0,
+        deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags};
+    memcpy(info + 5, &recordings, sizeof(recordings));
+    memcpy(info + 9, &audioErrors, sizeof(audioErrors));
+    deviceInfoCharacteristic->setValue(info, sizeof(info));
+    compatibilitySettings->setValue(info, sizeof(info));
+    if (linked) {
+        deviceInfoCharacteristic->notify();
+        compatibilitySettings->notify();
+    }
+}
 
 class ClipCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic *characteristic) override {
@@ -114,39 +156,37 @@ class ClipCallbacks : public BLECharacteristicCallbacks {
 
 ConnectionCallbacks connectionCallbacks;
 ClipCallbacks clipCallbacks;
-MoodCallbacks moodCallbacks;
-
-void setMood(Mood nextMood) {
-    mood = nextMood;
-    uint8_t value = mood;
-    moodCharacteristic->setValue(&value, 1);
-    if (linked) moodCharacteristic->notify();
-}
 
 void tapButton(uint32_t now) {
-    if (linked) {
-        tappedAt = now;
-        hasTapped = true;
-        ++tapCount;
-        tapCharacteristic->setValue(&tapCount, 1);
-        tapCharacteristic->notify();
-    } else {
-        setMood(static_cast<Mood>((mood + 1) % MoodCount));
-    }
+    if (!linked) return;
+    tappedAt = now;
+    hasTapped = true;
+    ++tapCount;
+    tapCharacteristic->setValue(&tapCount, 1);
+    tapCharacteristic->notify();
 }
 
 void updateUsb(uint32_t now) {
     constexpr size_t usbChunkBytes = 512;
     constexpr uint32_t usbTimeoutMs = 1000;
 
-    if (Serial.available() && Serial.read() == 'C' && !sendingClip) {
-        if (!clipReadyForUsb) {
-            Serial.println("CHARM WAIT");
-        } else {
-            Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(usbClipSamples));
-            usbBytesSent = 0;
-            lastUsbWrite = now;
-            sendingClip = true;
+    if (!sendingClip && Serial.available()) {
+        const int command = Serial.read();
+        if (command == 'I') {
+            Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
+                          "backlight=%d led_output=%d battery=%d linked=%u\n",
+                firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
+                deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
+                appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()));
+        } else if (command == 'C') {
+            if (!clipReadyForUsb) {
+                Serial.println("CHARM WAIT");
+            } else {
+                Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(usbClipSamples));
+                usbBytesSent = 0;
+                lastUsbWrite = now;
+                sendingClip = true;
+            }
         }
     }
     if (!sendingClip) return;
@@ -191,11 +231,16 @@ void updateAudio(uint32_t now) {
     if (M5.BtnA.wasPressed()) {
         pressedAt = now;
         std::lock_guard<std::mutex> lock(clipMutex);
-        holdingForAudio = audioState != AudioState::Idle || sendingClip ||
-            (streamState == 1 && bleBytesServed < publishedClipBytes && now - clipActivityAt < transferIdleMs);
+        buttonAvailable = audioState == AudioState::Idle && !sendingClip &&
+            !(streamState == 1 && bleBytesServed < publishedClipBytes && now - clipActivityAt < transferIdleMs);
+        holdingForAudio = !buttonAvailable;
     }
-    if (audioState == AudioState::Idle && M5.BtnA.isPressed() && !holdingForAudio &&
-        now - pressedAt >= holdToRecordMs) {
+    const bool released = M5.BtnA.wasReleased();
+    const bool holdStart = deviceSettings.talkMode != Toggle && M5.BtnA.isPressed() && now - pressedAt >= holdToRecordMs;
+    const bool toggleStart = deviceSettings.talkMode != PushToTalk && released;
+    if (audioState == AudioState::Idle && buttonAvailable && !holdingForAudio && (holdStart || toggleStart)) {
+        latchedRecording = toggleStart;
+        recordingStopped = false;
         holdingForAudio = true;
         audioStateSince = now;
         usbRecording = !linked;
@@ -203,6 +248,8 @@ void updateAudio(uint32_t now) {
         usbClipSamples = 0;
         if ((usbRecording && !usbClip) || !M5.Mic.begin()) {
             audioState = AudioState::Error;
+            ++audioErrors;
+            publishDeviceInfo();
             return;
         }
         if (!usbRecording) {
@@ -214,14 +261,20 @@ void updateAudio(uint32_t now) {
             streamState = 0;
         }
         audioState = AudioState::Recording;
+        ++recordings;
+        publishDeviceInfo();
         if (!usbRecording) announceAudio();
     }
-    if (M5.BtnA.wasReleased() && !holdingForAudio) tapButton(now);
+    else if (released && audioState == AudioState::Recording) {
+        recordingStopped = true;
+    }
+    if (released && !holdingForAudio) tapButton(now);
+    const bool keepRecording = !recordingStopped && (latchedRecording || M5.BtnA.isPressed());
     if (audioState == AudioState::Error && now - audioStateSince >= sentDisplayMs) audioState = AudioState::Idle;
     if (audioState != AudioState::Recording) return;
 
     if (usbRecording) {
-        if (M5.BtnA.isPressed() && usbClipSamples < usbMaxSamples) {
+        if (keepRecording && usbClipSamples < usbMaxSamples) {
             if (M5.Mic.isRecording() >= 2) return;
             if (M5.Mic.record(usbClip + usbClipSamples, usbChunkSamples, usbSampleRate)) {
                 usbClipSamples += usbChunkSamples;
@@ -232,7 +285,10 @@ void updateAudio(uint32_t now) {
             return;
         }
         M5.Mic.end();
+        latchedRecording = false;
         clipReadyForUsb = usbClipSamples > 0;
+        if (!clipReadyForUsb) ++audioErrors;
+        publishDeviceInfo();
         audioState = clipReadyForUsb ? AudioState::Idle : AudioState::Error;
         audioStateSince = now;
         return;
@@ -255,7 +311,7 @@ void updateAudio(uint32_t now) {
         }
     }
 
-    if (!interrupted && M5.BtnA.isPressed()) {
+    if (!interrupted && keepRecording) {
         while (micPending < 2) {
             if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], chunkSamples, sampleRate)) {
                 interrupted = true;
@@ -280,6 +336,9 @@ void updateAudio(uint32_t now) {
         streamState = interrupted ? 2 : 1;
         clipActivityAt = now;
     }
+    latchedRecording = false;
+    if (interrupted) ++audioErrors;
+    publishDeviceInfo();
     audioState = interrupted ? AudioState::Error : AudioState::Idle;
     audioStateSince = now;
     announceAudio();
@@ -300,11 +359,12 @@ void drawFace(uint32_t now) {
     frame.drawString(batteryText, 126, 26);
     frame.setTextDatum(middle_center);
 
-    const int y = 103 + static_cast<int>(sin(now / 400.0f) * 4);
-    const uint16_t color = moodColors[mood];
+    const bool animate = deviceSettings.flags & charm::animation;
+    const int y = 103 + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
+    const uint16_t color = readyColor;
     frame.drawCircle(67, y, 45, color);
     frame.fillCircle(67, y, 38, color);
-    const int eyeHeight = now % 3200 < 130 ? 1 : 5;
+    const int eyeHeight = animate && now % 3200 < 130 ? 1 : 5;
     frame.fillEllipse(54, y - 4, 3, eyeHeight, background);
     frame.fillEllipse(80, y - 4, 3, eyeHeight, background);
     frame.drawLine(61, y + 10, 67, y + 13, background);
@@ -312,14 +372,15 @@ void drawFace(uint32_t now) {
 
     frame.setTextColor(color);
     frame.setTextSize(2);
-    const char *label = moodNames[mood];
+    const char *label = "Ready";
     const bool recentTap = hasTapped && now - tappedAt < 1200;
-    const char *hint = phoneLinked && recentTap ? "TAP SENT" : "HOLD TO RECORD";
+    const char *hint = phoneLinked && recentTap ? "TAP SENT" :
+        deviceSettings.talkMode == Toggle ? "TAP TO RECORD" : deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
     char transferText[14];
     switch (audioState) {
         case AudioState::Recording: {
             label = "Listening";
-            hint = usbRecording ? "RELEASE TO SEND" : "STREAMING TO PHONE";
+            hint = latchedRecording ? "TAP TO SEND" : "RELEASE TO SEND";
             break;
         }
         case AudioState::Error:
@@ -364,7 +425,14 @@ void setup() {
     usbClip = static_cast<int16_t *>(heap_caps_malloc(
         usbMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
-    M5.Display.setBrightness(100);
+    if (preferences.begin("charm", false)) {
+        const auto legacy = charm::DeviceSettings::fromLegacy(
+            min(static_cast<uint8_t>(Both), preferences.getUChar("talk", PushToTalk)),
+            preferences.getBool("save", true));
+        const auto saved = charm::DeviceSettings::decode(preferences.getUInt("device", legacy.encode()));
+        deviceSettings = saved.valid() ? saved : legacy;
+    }
+    M5.Display.setBrightness(deviceSettings.brightness);
     frame.createSprite(M5.Display.width(), M5.Display.height());
 
     BLEDevice::init("Charm");
@@ -375,12 +443,14 @@ void setup() {
     audioSecurity.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     auto *server = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
-    auto *service = server->createService(BLEUUID(serviceId), 20);
-    moodCharacteristic = service->createCharacteristic(
-        moodId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
+    auto *service = server->createService(BLEUUID(serviceId), 30);
+    compatibilitySettings = service->createCharacteristic(
+        compatibilitySettingsId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
             BLECharacteristic::PROPERTY_NOTIFY);
-    moodCharacteristic->setCallbacks(&moodCallbacks);
-    moodCharacteristic->addDescriptor(new BLE2902());
+    // The older characteristic UUID is already cached by phones paired before settings were added.
+    compatibilitySettings->setAccessPermissions(ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENCRYPTED);
+    compatibilitySettings->setCallbacks(&settingsCallbacks);
+    compatibilitySettings->addDescriptor(new BLE2902());
     tapCharacteristic = service->createCharacteristic(tapId, BLECharacteristic::PROPERTY_NOTIFY);
     tapCharacteristic->addDescriptor(new BLE2902());
     clipInfoCharacteristic = service->createCharacteristic(clipInfoId, BLECharacteristic::PROPERTY_NOTIFY);
@@ -389,7 +459,13 @@ void setup() {
         clipDataId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
     clipData->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
     clipData->setCallbacks(&clipCallbacks);
-    setMood(Ready);
+    auto *settingsCharacteristic = service->createCharacteristic(settingsId, BLECharacteristic::PROPERTY_WRITE);
+    settingsCharacteristic->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
+    settingsCharacteristic->setCallbacks(&settingsCallbacks);
+    deviceInfoCharacteristic = service->createCharacteristic(
+        deviceInfoId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+    deviceInfoCharacteristic->addDescriptor(new BLE2902());
+    publishDeviceInfo();
     service->start();
 
     auto *advertising = BLEDevice::getAdvertising();
@@ -402,9 +478,6 @@ void loop() {
     M5.update();
     if (restartAdvertising.exchange(false)) BLEDevice::startAdvertising();
 
-    const int requestedMood = pendingMood.exchange(-1);
-    if (requestedMood >= 0) setMood(static_cast<Mood>(requestedMood));
-
     const uint32_t now = millis();
     updateAudio(now);
     updateUsb(now);
@@ -415,10 +488,52 @@ void loop() {
         batteryPercent = min(100, M5.Power.getBatteryLevel());
     }
 
+    const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased();
+    bool settingsChanged = false;
+    if (audioState == AudioState::Idle && !buttonActivity) {
+        const uint32_t settings = pendingSettings.exchange(noSettings);
+        if (settings != noSettings) {
+            if (settings != deviceSettings.encode() && preferences.putUInt("device", settings) == sizeof(settings)) {
+                deviceSettings = charm::DeviceSettings::decode(settings);
+                settingsChanged = true;
+            }
+            publishDeviceInfo();
+        }
+    }
+
+    bool transferring = sendingClip;
+    {
+        std::lock_guard<std::mutex> lock(clipMutex);
+        transferring |= linked && streamState == 1 && bleBytesServed < publishedClipBytes
+            && now - clipActivityAt < transferIdleMs;
+    }
+
+    if (M5.getBoard() == m5::board_t::board_M5StickS3) {
+        static uint32_t lastLedAttempt = now - 250;
+        const bool light = deviceSettings.statusLight(
+            audioState == AudioState::Recording, transferring, linked, batteryPercent);
+        if (light != appliedLedState && now - lastLedAttempt >= 250) {
+            lastLedAttempt = now;
+            if (M5.Power.M5pm1.setLedEnLevel(light)) appliedLedState = light;
+        }
+    }
+
+    static uint32_t lastActivity = now;
+    if (buttonActivity || settingsChanged || transferring || audioState != AudioState::Idle ||
+        now - audioStateSince < sentDisplayMs) {
+        lastActivity = now;
+    }
+    const uint8_t brightness = deviceSettings.screenBrightness(now - lastActivity);
+    const bool brightnessChanged = brightness != appliedBrightness;
+    if (brightnessChanged) {
+        M5.Display.setBrightness(brightness);
+        appliedBrightness = brightness;
+    }
     static uint32_t lastFrame = 0;
-    if (now - lastFrame >= 33) {
+    const uint32_t frameInterval = deviceSettings.flags & charm::animation ? 33 : 200;
+    if (brightness && (brightnessChanged || now - lastFrame >= frameInterval)) {
         lastFrame = now;
         drawFace(now);
     }
-    delay(5);
+    delay(audioState == AudioState::Idle && !transferring ? 12 : 5);
 }

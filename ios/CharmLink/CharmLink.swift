@@ -2,47 +2,36 @@ import CoreBluetooth
 import SwiftUI
 import UIKit
 
-enum Mood: UInt8, CaseIterable, Identifiable {
-    case ready, working, done
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .ready: "Ready"
-        case .working: "Working"
-        case .done: "Done"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .ready: Color(red: 0.64, green: 0.86, blue: 1)
-        case .working: Color(red: 1, green: 0.67, blue: 0.47)
-        case .done: Color(red: 0.49, green: 1, blue: 0.70)
-        }
-    }
-}
-
 final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private static let rememberedKey = "RememberedCharmIdentifier"
     private static let restorationID = "personal.sticks3.charmlink.central"
 
     private let service = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A01")
-    private let moodID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A02")
+    private let compatibilitySettingsID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A02")
     private let tapID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A03")
     private let clipInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A04")
     private let clipDataID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A05")
+    private let settingsID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A06")
+    private let deviceInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A07")
+    private var settingsControl: CBCharacteristic?
+    private var dedicatedSettingsControl: CBCharacteristic?
+    private var pendingDeviceInfo: Set<CBUUID> = []
+    private var expectedSettings: StickSettings?
+    private var settingsTimeout: DispatchWorkItem?
+    @Published private(set) var deviceInfo: CharmDeviceInfo?
+    @Published private(set) var settingsStatus: String?
+    @Published private(set) var deviceInfoStatus: String?
+    var applyingSettings: Bool { expectedSettings != nil }
     private let chunkBytes = 480
     private var clipData: CBCharacteristic?
     private var transfer: VoiceTransfer?
     private var lastStreamGeneration: UInt32?
     private var transferTimeout: DispatchWorkItem?
 
-    let voice = CharmVoice()
+    let diagnostics: CharmDiagnostics
+    let voice: CharmVoice
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
-    private var moodControl: CBCharacteristic?
     private var rememberedID: UUID?
     private var wantsConnection = false
     private var retry: DispatchWorkItem?
@@ -52,10 +41,12 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     @Published private(set) var status = "Disconnected"
     @Published private(set) var connecting = false
     @Published private(set) var connected = false
-    @Published private(set) var selectedMood: Mood?
     @Published private(set) var lastTap: Date?
 
     override init() {
+        let diagnostics = CharmDiagnostics()
+        self.diagnostics = diagnostics
+        voice = CharmVoice(diagnostics: diagnostics)
         super.init()
         rememberedID = UserDefaults.standard.string(forKey: Self.rememberedKey)
             .flatMap(UUID.init(uuidString:))
@@ -119,18 +110,44 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         status = "Disconnected"
     }
 
-    func setMood(_ mood: Mood) {
-        guard connected, let moodControl else { return }
-        peripheral?.writeValue(Data([mood.rawValue]), for: moodControl, type: .withResponse)
+    func setDeviceSettings(_ settings: StickSettings) {
+        guard let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
+              deviceInfo.settings != settings else { return }
+        expectedSettings = settings
+        settingsStatus = "Applying on Stick…"
+        let command = deviceInfo.supportsCustomSettings ? settings.command :
+            Data([settings.mode.rawValue, settings.timeout == .never ? 0 : 1])
+        peripheral.writeValue(command, for: settingsControl, type: .withResponse)
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finishSettings("Stick hasn’t confirmed the change. Finish recording or reconnect and check again.")
+        }
+        settingsTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
+    }
+
+    private func finishSettings(_ error: String?) {
+        settingsTimeout?.cancel()
+        settingsTimeout = nil
+        expectedSettings = nil
+        settingsStatus = error
+        diagnostics.record(error == nil ? .settingsApplied : .settingsFailed)
     }
 
     private func clearLink() {
-        moodControl = nil
+        if connected { diagnostics.record(.disconnected) }
+        settingsTimeout?.cancel()
+        settingsTimeout = nil
+        expectedSettings = nil
+        settingsStatus = nil
+        deviceInfo = nil
+        deviceInfoStatus = nil
+        settingsControl = nil
+        dedicatedSettingsControl = nil
+        pendingDeviceInfo.removeAll()
         clipData = nil
         lastStreamGeneration = nil
         discovering = false
         if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
-        selectedMood = nil
         lastTap = nil
         connecting = false
         connected = false
@@ -262,24 +279,38 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             failSetup(peripheral)
             return
         }
-        peripheral.discoverCharacteristics([moodID, tapID, clipInfoID, clipDataID], for: charmService)
+        peripheral.discoverCharacteristics(nil, for: charmService)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard self.peripheral == peripheral, wantsConnection,
+              invalidatedServices.contains(where: { $0.uuid == service }) else { return }
+        clearLink()
+        discoverLink(peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard self.peripheral == peripheral else { return }
         guard error == nil,
-              let mood = service.characteristics?.first(where: { $0.uuid == moodID }),
               let tap = service.characteristics?.first(where: { $0.uuid == tapID }) else {
             failSetup(peripheral)
             return
         }
-        moodControl = mood
-        if !mood.isNotifying { peripheral.setNotifyValue(true, for: mood) }
         if !tap.isNotifying { peripheral.setNotifyValue(true, for: tap) }
         if let info = service.characteristics?.first(where: { $0.uuid == clipInfoID }),
            let data = service.characteristics?.first(where: { $0.uuid == clipDataID }) {
             clipData = data
             if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
+        }
+        dedicatedSettingsControl = service.characteristics?.first(where: { $0.uuid == settingsID })
+        let infoChannels = (service.characteristics ?? []).filter {
+            $0.uuid == compatibilitySettingsID || ($0.uuid == deviceInfoID && dedicatedSettingsControl != nil)
+        }
+        pendingDeviceInfo = Set(infoChannels.map(\.uuid))
+        deviceInfoStatus = infoChannels.isEmpty ? "Stick settings weren’t discovered." : "Reading Stick settings…"
+        for info in infoChannels {
+            if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
+            peripheral.readValue(for: info)
         }
         finishLinkIfReady(peripheral, characteristics: service.characteristics)
     }
@@ -287,6 +318,12 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == deviceInfoID || characteristic.uuid == compatibilitySettingsID {
+            if error == nil, characteristic.isNotifying, deviceInfo == nil {
+                peripheral.readValue(for: characteristic)
+            }
+            return
+        }
         if characteristic.uuid == clipInfoID {
             if error != nil || !characteristic.isNotifying {
                 voice.status = "Voice clips unavailable on this connection."
@@ -301,19 +338,39 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func finishLinkIfReady(_ peripheral: CBPeripheral, characteristics: [CBCharacteristic]?) {
-        guard !connected, let moodControl, moodControl.isNotifying,
+        guard !connected,
               characteristics?.contains(where: { $0.uuid == tapID && $0.isNotifying }) == true else { return }
         rememberedID = peripheral.identifier
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.rememberedKey)
         discovering = false
         connecting = false
         connected = true
+        diagnostics.record(.connected)
         status = "Charm connected"
-        peripheral.readValue(for: moodControl)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == deviceInfoID || characteristic.uuid == compatibilitySettingsID {
+            pendingDeviceInfo.remove(characteristic.uuid)
+            guard error == nil, let data = characteristic.value, let info = CharmDeviceInfo(data) else {
+                if deviceInfo == nil && pendingDeviceInfo.isEmpty {
+                    deviceInfoStatus = "Couldn’t read Stick settings. Disconnect and reconnect to try again."
+                }
+                return
+            }
+            if characteristic.uuid == compatibilitySettingsID {
+                settingsControl = characteristic
+            } else if settingsControl == nil {
+                settingsControl = dedicatedSettingsControl
+            }
+            deviceInfoStatus = nil
+            deviceInfo = info
+            if let expectedSettings, info.settings == expectedSettings {
+                finishSettings(nil)
+            }
+            return
+        }
         if characteristic.uuid == clipInfoID || characteristic.uuid == clipDataID {
             guard error == nil, let data = characteristic.value else {
                 failTransfer("Couldn’t read the voice clip.")
@@ -323,24 +380,19 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             else { receiveChunk(data) }
             return
         }
-        guard error == nil, let value = characteristic.value, value.count == 1,
-              let byte = value.first else { return }
-        if characteristic.uuid == moodID {
-            selectedMood = Mood(rawValue: byte)
-            if connected { status = "Charm connected" }
-        } else if characteristic.uuid == tapID {
+        if characteristic.uuid == tapID, error == nil, characteristic.value?.count == 1 {
             lastTap = .now
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
-        if characteristic.uuid == clipDataID {
+        if characteristic.uuid == settingsID || characteristic.uuid == compatibilitySettingsID {
+            if error != nil { finishSettings("Couldn’t apply Stick settings. Check Bluetooth pairing and try again.") }
+        } else if characteristic.uuid == clipDataID {
             guard transfer != nil else { return }
             if error == nil { peripheral.readValue(for: characteristic) }
             else { failTransfer("Couldn’t request audio. Check Bluetooth pairing and try again.") }
-        } else if error != nil {
-            status = "Mood update failed. Try again."
         }
     }
 
@@ -371,6 +423,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         } else {
             guard !live || lastStreamGeneration != generation else { return }
             voice.cancel()
+            diagnostics.record(.audioStarted)
             transfer = VoiceTransfer(generation: generation, length: length, live: live, complete: state == 1)
             if live {
                 lastStreamGeneration = generation
@@ -389,6 +442,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             transferTimeout?.cancel()
             transferTimeout = nil
             self.transfer = nil
+            diagnostics.record(.audioReceived)
             if transfer.live { voice.endLive() }
             else { voice.transcribe(transfer.audio) }
             return
@@ -430,6 +484,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func failTransfer(_ message: String) {
+        diagnostics.record(.audioFailed)
         transferTimeout?.cancel()
         transferTimeout = nil
         if transfer?.live == true { voice.interruptLive() }
@@ -438,6 +493,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func failSetup(_ peripheral: CBPeripheral) {
+        diagnostics.record(.setupFailed)
         if rememberedID != nil, let central {
             clearLink()
             central.cancelPeripheralConnection(peripheral)
@@ -458,76 +514,65 @@ struct CharmLinkApp: App {
     @UIApplicationDelegateAdaptor(CharmAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup { CharmLinkView(charm: appDelegate.charm) }
+        WindowGroup {
+            let charm = appDelegate.charm
+            TabView {
+                CharmLinkView(charm: charm)
+                    .tabItem { Label("Charm", systemImage: "waveform") }
+                CharmSettingsView(charm: charm, delivery: charm.voice.delivery, diagnostics: charm.diagnostics)
+                    .tabItem { Label("Settings", systemImage: "gearshape") }
+            }
+            .tint(CharmPalette.accent)
+            .preferredColorScheme(.dark)
+        }
     }
 }
 
 private struct CharmLinkView: View {
     @ObservedObject var charm: CharmConnection
     @Environment(\.scenePhase) private var scenePhase
-    @State private var previewMood: Mood = .ready
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 28) {
-                VStack(spacing: 8) {
-                    Text("Charm Link").font(.largeTitle.bold())
+        CharmPage(title: "Charm Link") {
+            CharmCard {
+                VStack(spacing: 12) {
+                    face
                     Label(charm.status, systemImage: charm.connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
-                        .font(.subheadline)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                }
-                face
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(charm.connected ? "Demo mood" : "Preview mood").font(.headline)
-                    HStack {
-                        ForEach(Mood.allCases) { mood in
-                            Button(mood.title) {
-                                if charm.connected { charm.setMood(mood) }
-                                else { previewMood = mood }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .buttonStyle(.bordered)
-                            .tint(mood == currentMood ? mood.color : .secondary)
-                            .accessibilityAddTraits(mood == currentMood ? .isSelected : [])
+                    if let lastTap = charm.lastTap {
+                        Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
+                              systemImage: "hand.tap")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !charm.connected && !charm.connecting {
+                        Button(action: charm.connect) {
+                            Text("Connect Stick S3").frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .foregroundStyle(CharmPalette.background)
                     }
                 }
-                if let lastTap = charm.lastTap {
-                    Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
-                          systemImage: "hand.tap")
-                        .font(.subheadline)
-                }
-                VoiceResultView(voice: charm.voice)
-                CharmDeliveryControls(delivery: charm.voice.delivery)
-                Button {
-                    if charm.connecting || charm.connected { charm.disconnect() }
-                    else { charm.connect() }
-                } label: {
-                    Text(charm.connected ? "Disconnect" : charm.connecting ? "Cancel connection" : "Connect Stick S3")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(currentMood.color)
-                .foregroundStyle(.black)
+                .frame(maxWidth: .infinity)
             }
-            .padding(28)
-            .frame(maxWidth: 440)
-            .frame(maxWidth: .infinity)
+            CharmCard(title: "Transcript") {
+                VoiceResultView(voice: charm.voice, instruction: charm.connected ?
+                    (charm.deviceInfo?.talkMode ?? .pushToTalk).instruction :
+                    "Connect your Stick to record and transcribe on this iPhone.")
+                CharmDeliveryStatus(delivery: charm.voice.delivery)
+            }
         }
-        .background(Color(red: 0.035, green: 0.06, blue: 0.085).ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active { charm.voice.delivery.resume() }
         }
     }
 
-    private var currentMood: Mood { charm.selectedMood ?? previewMood }
-
     private var face: some View {
         ZStack {
-            Circle().strokeBorder(currentMood.color.opacity(0.5))
+            Circle().strokeBorder(CharmPalette.accent.opacity(0.5))
                 .frame(width: 181, height: 181)
-            Circle().fill(currentMood.color)
+            Circle().fill(CharmPalette.accent)
                 .frame(width: 151, height: 151)
             VStack(spacing: 14) {
                 HStack(spacing: 29) {
@@ -536,10 +581,9 @@ private struct CharmLinkView: View {
                 }
                 Image(systemName: "chevron.down").font(.caption.bold())
             }
-            .foregroundStyle(Color(red: 0.035, green: 0.06, blue: 0.085))
+            .foregroundStyle(CharmPalette.background)
         }
         .frame(height: 210)
-        .animation(.easeInOut, value: currentMood)
         .accessibilityHidden(true)
     }
 }
