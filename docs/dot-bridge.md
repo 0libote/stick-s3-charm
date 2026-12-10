@@ -30,4 +30,4 @@ The first integration test should send a typed transcript through that same even
 
 [Dot email](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email) remains a fallback for eligible accounts where the event path is unavailable.
 
-Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype currently has demo moods and Bluetooth button events. Recording, transcription, request submission, and MCP updates are proposed.
+Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype currently has demo moods, Bluetooth button events, and a local recording and playback test. Transcription, request submission, and MCP updates are proposed.

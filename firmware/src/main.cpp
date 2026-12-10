@@ -3,6 +3,7 @@
 #include <BLEDevice.h>
 #include <M5Unified.h>
 #include <atomic>
+#include <esp_heap_caps.h>
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
@@ -23,6 +24,19 @@ Mood mood = Ready;
 uint8_t tapCount = 0;
 uint32_t tappedAt = 0;
 bool hasTapped = false;
+
+constexpr uint32_t holdToRecordMs = 300;
+constexpr uint32_t sampleRate = 18000;
+constexpr size_t chunkSamples = sampleRate / 50;
+constexpr size_t maxSamples = sampleRate * 5;
+constexpr uint32_t speakerWarmupMs = 1000;
+enum class AudioState { Idle, Recording, WarmingSpeaker, Playing, Error };
+AudioState audioState = AudioState::Idle;
+int16_t *clip = nullptr;
+size_t clipSamples = 0;
+uint32_t pressedAt = 0;
+uint32_t audioStateSince = 0;
+bool holdingForAudio = false;
 
 class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
@@ -53,6 +67,76 @@ void setMood(Mood nextMood) {
     if (linked) moodCharacteristic->notify();
 }
 
+void tapButton(uint32_t now) {
+    if (linked) {
+        tappedAt = now;
+        hasTapped = true;
+        ++tapCount;
+        tapCharacteristic->setValue(&tapCount, 1);
+        tapCharacteristic->notify();
+    } else {
+        setMood(static_cast<Mood>((mood + 1) % MoodCount));
+    }
+}
+
+void updateAudio(uint32_t now) {
+    if (M5.BtnA.wasPressed()) {
+        pressedAt = now;
+        holdingForAudio = audioState != AudioState::Idle;
+    }
+    if (audioState == AudioState::Idle && M5.BtnA.isPressed() && !holdingForAudio &&
+        now - pressedAt >= holdToRecordMs) {
+        holdingForAudio = true;
+        clipSamples = 0;
+        audioState = clip && M5.Mic.begin() ? AudioState::Recording : AudioState::Error;
+        audioStateSince = now;
+    }
+    if (M5.BtnA.wasReleased() && !holdingForAudio) tapButton(now);
+
+    switch (audioState) {
+        case AudioState::Recording:
+            if (M5.BtnA.isPressed() && clipSamples < maxSamples) {
+                if (M5.Mic.isRecording() >= 2) break;
+                if (M5.Mic.record(clip + clipSamples, chunkSamples, sampleRate)) {
+                    clipSamples += chunkSamples;
+                } else {
+                    M5.Mic.end();
+                    audioState = AudioState::Error;
+                    audioStateSince = now;
+                }
+                break;
+            }
+            if (M5.Mic.isRecording()) break;
+            M5.Mic.end();
+            audioState = clipSamples && M5.Speaker.begin()
+                ? AudioState::WarmingSpeaker
+                : AudioState::Error;
+            audioStateSince = now;
+            break;
+        case AudioState::WarmingSpeaker:
+            if (now - audioStateSince < speakerWarmupMs) break;
+            if (M5.Speaker.playRaw(clip, clipSamples, sampleRate)) {
+                audioState = AudioState::Playing;
+            } else {
+                M5.Speaker.end();
+                audioState = AudioState::Error;
+                audioStateSince = now;
+            }
+            break;
+        case AudioState::Playing:
+            if (!M5.Speaker.isPlaying()) {
+                M5.Speaker.end();
+                audioState = AudioState::Idle;
+            }
+            break;
+        case AudioState::Error:
+            if (now - audioStateSince >= 1500) audioState = AudioState::Idle;
+            break;
+        case AudioState::Idle:
+            break;
+    }
+}
+
 void drawFace(uint32_t now) {
     frame.fillScreen(background);
     frame.setTextDatum(middle_center);
@@ -72,17 +156,33 @@ void drawFace(uint32_t now) {
 
     frame.setTextColor(color);
     frame.setTextSize(2);
-    frame.drawString(moodNames[mood], 67, 177);
+    const char *label = moodNames[mood];
+    switch (audioState) {
+        case AudioState::Recording: label = "Listening"; break;
+        case AudioState::WarmingSpeaker:
+        case AudioState::Playing: label = "Playback"; break;
+        case AudioState::Error: label = "Audio error"; break;
+        case AudioState::Idle: break;
+    }
+    frame.drawString(label, 67, 177);
     frame.setTextSize(1);
     frame.setTextColor(0xBDF7);
     const bool recentTap = hasTapped && now - tappedAt < 1200;
-    frame.drawString(linked ? (recentTap ? "TAP SENT" : "PRESS TO PING") : "PRESS TO CHANGE", 67, 214);
+    const char *hint = audioState == AudioState::Recording ? "RELEASE TO PLAY"
+        : audioState == AudioState::Idle ? (linked && recentTap ? "TAP SENT" : "HOLD TO RECORD")
+        : "";
+    frame.drawString(hint, 67, 214);
     frame.pushSprite(0, 0);
 }
 }
 
 void setup() {
     M5.begin(M5.config());
+    M5.Speaker.end();
+    M5.Mic.end();
+    M5.Speaker.setVolume(150);
+    clip = static_cast<int16_t *>(heap_caps_malloc(
+        maxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
     M5.Display.setBrightness(100);
     frame.createSprite(M5.Display.width(), M5.Display.height());
@@ -115,17 +215,7 @@ void loop() {
     if (requestedMood >= 0) setMood(static_cast<Mood>(requestedMood));
 
     const uint32_t now = millis();
-    if (M5.BtnA.wasPressed()) {
-        if (linked) {
-            tappedAt = now;
-            hasTapped = true;
-            ++tapCount;
-            tapCharacteristic->setValue(&tapCount, 1);
-            tapCharacteristic->notify();
-        } else {
-            setMood(static_cast<Mood>((mood + 1) % MoodCount));
-        }
-    }
+    updateAudio(now);
 
     static uint32_t lastFrame = 0;
     if (now - lastFrame >= 33) {
