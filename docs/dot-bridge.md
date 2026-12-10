@@ -30,7 +30,7 @@ The first integration test should send a typed transcript through that same even
 
 [Dot email](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email) remains a fallback for eligible accounts where the event path is unavailable.
 
-Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype has demo moods, Bluetooth button events, local recording and playback, and transcription in Charm Link. The iPhone-to-Dot handoff still needs an authenticated, reachable MCP deployment and a live subscription. A cloud endpoint carries the MCP subscription and signed callback. The phone handles audio capture transfer and transcription.
+Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype has demo moods, Bluetooth button events, local recording, transfer progress on the Stick, and transcription in Charm Link. The iPhone-to-Dot handoff still needs an authenticated, reachable MCP deployment and a live subscription. A cloud endpoint carries the MCP subscription and signed callback. The phone handles audio capture transfer and transcription.
 
 
 ## Mac bench tools

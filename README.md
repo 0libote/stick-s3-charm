@@ -4,7 +4,7 @@ A pocket companion inspired by Muse Charm, built with M5Stack Stick S3 firmware 
 
 The Stick shows a blinking, floating face with three demo moods. Tap the front button to cycle moods while the Stick is offline. Connect from Charm Link to change the mood from your phone and see when you press the Stick's button. The phone also previews the moods on its own.
 
-Hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick plays the clip through its own speaker. The clip lives in memory and is overwritten by the next recording. With Charm Link open and connected, the Stick also transfers the clip over Bluetooth for on-device transcription.
+With Charm Link open and connected, hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick shows the Bluetooth transfer percentage while Charm Link receives the recording for on-device transcription. The clip lives in memory and is overwritten by the next recording. The Stick shows its battery percentage in the top-right corner.
 
 ## Firmware
 

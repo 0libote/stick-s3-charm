@@ -19,6 +19,9 @@ enum Mood : uint8_t { Ready, Working, Done, MoodCount };
 const char *const moodNames[] = {"Ready", "Working", "Done"};
 constexpr uint16_t moodColors[] = {0xA6DF, 0xFD0F, 0x7FF6};
 constexpr uint16_t background = 0x0863;
+constexpr uint32_t transferIdleMs = 12000;
+constexpr uint32_t sentDisplayMs = 1500;
+constexpr uint32_t batteryPollMs = 2000;
 std::atomic<int> pendingMood{-1};
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
@@ -30,13 +33,13 @@ Mood mood = Ready;
 uint8_t tapCount = 0;
 uint32_t tappedAt = 0;
 bool hasTapped = false;
+int batteryPercent = -1;
 
 constexpr uint32_t holdToRecordMs = 300;
 constexpr uint32_t sampleRate = 18000;
 constexpr size_t chunkSamples = sampleRate / 50;
 constexpr size_t maxSamples = sampleRate * 5;
-constexpr uint32_t speakerWarmupMs = 1000;
-enum class AudioState { Idle, Recording, WarmingSpeaker, Playing, Error };
+enum class AudioState { Idle, Recording, Error };
 AudioState audioState = AudioState::Idle;
 int16_t *clip = nullptr;
 size_t clipSamples = 0;
@@ -52,6 +55,8 @@ uint32_t clipGeneration = 0;
 size_t publishedClipBytes = 0;
 uint32_t requestedGeneration = 0;
 uint32_t requestedOffset = 0;
+size_t bleBytesServed = 0;
+uint32_t clipActivityAt = 0;
 
 class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
@@ -92,6 +97,8 @@ class ClipCallbacks : public BLECharacteristicCallbacks {
         const size_t length = min(bleChunkBytes, publishedClipBytes - requestedOffset);
         auto *bytes = reinterpret_cast<uint8_t *>(clip);
         characteristic->setValue(bytes + requestedOffset, length);
+        bleBytesServed = max(bleBytesServed, requestedOffset + length);
+        clipActivityAt = millis();
     }
 };
 
@@ -157,6 +164,8 @@ void publishClip() {
         std::lock_guard<std::mutex> lock(clipMutex);
         if (++clipGeneration == 0) ++clipGeneration;
         publishedClipBytes = clipSamples * sizeof(*clip);
+        bleBytesServed = 0;
+        clipActivityAt = millis();
         info[0] = clipGeneration;
         info[1] = publishedClipBytes;
     }
@@ -200,26 +209,8 @@ void updateAudio(uint32_t now) {
             M5.Mic.end();
             clipReadyForUsb = clipSamples > 0;
             publishClip();
-            audioState = clipSamples && M5.Speaker.begin()
-                ? AudioState::WarmingSpeaker
-                : AudioState::Error;
+            audioState = clipSamples ? AudioState::Idle : AudioState::Error;
             audioStateSince = now;
-            break;
-        case AudioState::WarmingSpeaker:
-            if (now - audioStateSince < speakerWarmupMs) break;
-            if (M5.Speaker.playRaw(clip, clipSamples, sampleRate)) {
-                audioState = AudioState::Playing;
-            } else {
-                M5.Speaker.end();
-                audioState = AudioState::Error;
-                audioStateSince = now;
-            }
-            break;
-        case AudioState::Playing:
-            if (!M5.Speaker.isPlaying()) {
-                M5.Speaker.end();
-                audioState = AudioState::Idle;
-            }
             break;
         case AudioState::Error:
             if (now - audioStateSince >= 1500) audioState = AudioState::Idle;
@@ -231,10 +222,18 @@ void updateAudio(uint32_t now) {
 
 void drawFace(uint32_t now) {
     frame.fillScreen(background);
-    frame.setTextDatum(middle_center);
+    const bool phoneLinked = linked;
     frame.setTextSize(1);
-    frame.setTextColor(linked ? 0x7FF6 : 0xBDF7);
-    frame.drawString(linked ? "PHONE LINKED" : "CHARM", 67, 29);
+    frame.setTextDatum(middle_left);
+    frame.setTextColor(phoneLinked ? 0x7FF6 : 0xBDF7);
+    frame.drawString(phoneLinked ? "PHONE LINKED" : "CHARM", 8, 26);
+
+    char batteryText[6] = "--%";
+    if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
+    frame.setTextDatum(middle_right);
+    frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : 0xBDF7);
+    frame.drawString(batteryText, 126, 26);
+    frame.setTextDatum(middle_center);
 
     const int y = 103 + static_cast<int>(sin(now / 400.0f) * 4);
     const uint16_t color = moodColors[mood];
@@ -249,33 +248,53 @@ void drawFace(uint32_t now) {
     frame.setTextColor(color);
     frame.setTextSize(2);
     const char *label = moodNames[mood];
+    const bool recentTap = hasTapped && now - tappedAt < 1200;
+    const char *hint = phoneLinked && recentTap ? "TAP SENT" : "HOLD TO RECORD";
+    char transferText[14];
     switch (audioState) {
-        case AudioState::Recording: label = "Listening"; break;
-        case AudioState::WarmingSpeaker:
-        case AudioState::Playing: label = "Playback"; break;
-        case AudioState::Error: label = "Audio error"; break;
-        case AudioState::Idle: break;
+        case AudioState::Recording:
+            label = "Listening";
+            hint = "RELEASE TO SEND";
+            break;
+        case AudioState::Error:
+            label = "Audio error";
+            hint = "TRY AGAIN";
+            break;
+        case AudioState::Idle: {
+            std::lock_guard<std::mutex> lock(clipMutex);
+            if (!publishedClipBytes) break;
+            const auto elapsed = millis() - clipActivityAt;
+            if (bleBytesServed == publishedClipBytes && elapsed < sentDisplayMs) {
+                label = "Sent 100%";
+                hint = "TO PHONE";
+            } else if (phoneLinked && bleBytesServed < publishedClipBytes && elapsed < transferIdleMs) {
+                const auto percentage = static_cast<unsigned>(100 * bleBytesServed / publishedClipBytes);
+                snprintf(transferText, sizeof(transferText), "Sending %u%%", percentage);
+                label = transferText;
+                hint = "TO PHONE";
+            } else if (!phoneLinked && elapsed < sentDisplayMs) {
+                label = "No phone";
+                hint = "CONNECT FOR VOICE";
+            }
+            break;
+        }
     }
     frame.drawString(label, 67, 177);
     frame.setTextSize(1);
     frame.setTextColor(0xBDF7);
-    const bool recentTap = hasTapped && now - tappedAt < 1200;
-    const char *hint = audioState == AudioState::Recording ? "RELEASE TO PLAY"
-        : audioState == AudioState::Idle ? (linked && recentTap ? "TAP SENT" : "HOLD TO RECORD")
-        : "";
     frame.drawString(hint, 67, 214);
     frame.pushSprite(0, 0);
 }
 }
 
 void setup() {
-    M5.begin(M5.config());
+    auto config = M5.config();
+    config.internal_spk = false;
+    M5.begin(config);
+    batteryPercent = min(100, M5.Power.getBatteryLevel());
     Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(20);
-    M5.Speaker.end();
-    M5.Mic.end();
-    M5.Speaker.setVolume(150);
     clip = static_cast<int16_t *>(heap_caps_malloc(
         maxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
@@ -323,6 +342,12 @@ void loop() {
     const uint32_t now = millis();
     updateAudio(now);
     updateUsb(now);
+
+    static uint32_t lastBatteryPoll = 0;
+    if (now - lastBatteryPoll >= batteryPollMs) {
+        lastBatteryPoll = now;
+        batteryPercent = min(100, M5.Power.getBatteryLevel());
+    }
 
     static uint32_t lastFrame = 0;
     if (now - lastFrame >= 33) {
