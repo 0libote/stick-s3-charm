@@ -24,8 +24,10 @@ Start with a local recording and playback check on the Stick. Then use a Mac rel
 
 ### Getting the request to the personal Dot
 
-A custom MCP tool invoked by the Dot can send status or a notification to the charm. That call starts on the Dot side. Push-to-talk also needs a route that starts a request on the owner's existing Dot.
+[OpenAI documents MCP Events for dots](https://developers.openai.com/plugins/build/mcp-events). The owner connects the charm plugin, asks their Dot to subscribe to a `voice_request.created` event, and sets instructions for how to act on it. After the blue button is released, the relay transcribes the clip and publishes a signed event containing the request ID and text. The Dot can take up the request in the subscribed conversation. The owner can speak a new request without opening an app each time.
 
-The first route to test is [the Dot's email address](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email). Eligible accounts can receive tasks there from the email address that owns the Dot. Once email is enabled, test a harmless transcript as a standalone message from that address and verify it appears in the Dot's recent email and can be acted on. Keep the first relay on the Mac and use the owner's authenticated mail account. The existing [Stick S3 microphone example](https://docs.m5stack.com/en/arduino/m5sticks3/mic) can serve as the hardware baseline.
+The first integration test should send a typed transcript through that same event and confirm the owner's Dot receives it and acts on it. Then replace the typed input with a clip from the Stick. This checks account and workspace eligibility before adding audio transport. Use MCP tools in the same plugin for face changes and short status updates. The [Stick S3 microphone example](https://docs.m5stack.com/en/arduino/m5sticks3/mic) is the hardware baseline.
+
+[Dot email](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email) remains a fallback for eligible accounts where the event path is unavailable.
 
 Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype currently has demo moods and Bluetooth button events. Recording, transcription, request submission, and MCP updates are proposed.

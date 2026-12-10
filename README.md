@@ -35,7 +35,7 @@ In Xcode, select your Apple account's team under **Signing & Capabilities** and 
 
 ## ChatGPT dots
 
-Ready, Working and Done are local demo moods. The Bluetooth prototype exchanges only mood and button values and uses an unbonded connection. It runs without Wi-Fi or a ChatGPT account. The [Dot bridge and push-to-talk design](docs/dot-bridge.md) covers blue-button voice requests, a first test using the Dot’s email address, and MCP tools for face changes and notifications.
+Ready, Working and Done are local demo moods. The Bluetooth prototype exchanges only mood and button values and uses an unbonded connection. It runs without Wi-Fi or a ChatGPT account. The [Dot bridge and push-to-talk design](docs/dot-bridge.md) covers blue-button voice requests, MCP Events to hand requests to the Dot, and MCP tools for face changes and notifications.
 
 ## License
 
