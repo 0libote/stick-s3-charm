@@ -36,23 +36,33 @@ bool hasTapped = false;
 int batteryPercent = -1;
 
 constexpr uint32_t holdToRecordMs = 300;
-constexpr uint32_t sampleRate = 18000;
+// One byte per sample keeps the existing BLE read/write transport usable live.
+constexpr uint32_t sampleRate = 8000;
 constexpr size_t chunkSamples = sampleRate / 50;
-constexpr size_t maxSamples = sampleRate * 5;
+constexpr size_t ringBytes = bleChunkBytes * 200;
 enum class AudioState { Idle, Recording, Error };
 AudioState audioState = AudioState::Idle;
-int16_t *clip = nullptr;
-size_t clipSamples = 0;
-uint32_t pressedAt = 0;
-uint32_t audioStateSince = 0;
-bool holdingForAudio = false;
+int16_t micChunks[2][chunkSamples];
+unsigned micHead = 0;
+unsigned micPending = 0;
+constexpr uint32_t usbSampleRate = 18000;
+constexpr size_t usbChunkSamples = usbSampleRate / 50;
+constexpr size_t usbMaxSamples = usbSampleRate * 5;
+int16_t *usbClip = nullptr;
+size_t usbClipSamples = 0;
+bool usbRecording = false;
 bool clipReadyForUsb = false;
 bool sendingClip = false;
 size_t usbBytesSent = 0;
 uint32_t lastUsbWrite = 0;
+bool holdingForAudio = false;
+uint32_t pressedAt = 0;
+uint32_t audioStateSince = 0;
+uint8_t audioRing[ringBytes];
 std::mutex clipMutex;
 uint32_t clipGeneration = 0;
-size_t publishedClipBytes = 0;
+uint32_t publishedClipBytes = 0;
+uint32_t streamState = 0; // 0 recording, 1 complete, 2 interrupted
 uint32_t requestedGeneration = 0;
 uint32_t requestedOffset = 0;
 size_t bleBytesServed = 0;
@@ -90,13 +100,13 @@ class ClipCallbacks : public BLECharacteristicCallbacks {
     void onRead(BLECharacteristic *characteristic) override {
         std::lock_guard<std::mutex> lock(clipMutex);
         if (!requestedGeneration || requestedGeneration != clipGeneration ||
-            requestedOffset >= publishedClipBytes || requestedOffset % bleChunkBytes != 0) {
+            requestedOffset >= publishedClipBytes || requestedOffset % bleChunkBytes != 0 ||
+            publishedClipBytes - requestedOffset > ringBytes || streamState == 2) {
             characteristic->setValue("");
             return;
         }
         const size_t length = min(bleChunkBytes, publishedClipBytes - requestedOffset);
-        auto *bytes = reinterpret_cast<uint8_t *>(clip);
-        characteristic->setValue(bytes + requestedOffset, length);
+        characteristic->setValue(audioRing + requestedOffset % ringBytes, length);
         bleBytesServed = max(bleBytesServed, requestedOffset + length);
         clipActivityAt = millis();
     }
@@ -133,7 +143,7 @@ void updateUsb(uint32_t now) {
         if (!clipReadyForUsb) {
             Serial.println("CHARM WAIT");
         } else {
-            Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(clipSamples));
+            Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(usbClipSamples));
             usbBytesSent = 0;
             lastUsbWrite = now;
             sendingClip = true;
@@ -141,10 +151,10 @@ void updateUsb(uint32_t now) {
     }
     if (!sendingClip) return;
 
-    const size_t clipBytes = clipSamples * sizeof(*clip);
+    const size_t clipBytes = usbClipSamples * sizeof(*usbClip);
     const size_t bytesToWrite = min(usbChunkBytes, clipBytes - usbBytesSent);
     if (Serial.availableForWrite() >= static_cast<int>(bytesToWrite)) {
-        const auto *bytes = reinterpret_cast<const uint8_t *>(clip);
+        const auto *bytes = reinterpret_cast<const uint8_t *>(usbClip);
         const size_t written = Serial.write(bytes + usbBytesSent, bytesToWrite);
         usbBytesSent += written;
         if (written) lastUsbWrite = now;
@@ -157,17 +167,21 @@ void updateUsb(uint32_t now) {
     }
 }
 
-void publishClip() {
-    if (!clipSamples) return;
-    uint32_t info[2];
+uint8_t encodeSample(int16_t sample) {
+    int magnitude = min(32635, abs(static_cast<int>(sample))) + 132;
+    unsigned exponent = 0;
+    for (int remaining = magnitude >> 8; remaining > 1; remaining >>= 1) ++exponent;
+    return static_cast<uint8_t>(~((sample < 0 ? 128 : 0) | (exponent << 4) |
+                                  ((magnitude >> (exponent + 3)) & 15)));
+}
+
+void announceAudio() {
+    uint32_t info[3];
     {
         std::lock_guard<std::mutex> lock(clipMutex);
-        if (++clipGeneration == 0) ++clipGeneration;
-        publishedClipBytes = clipSamples * sizeof(*clip);
-        bleBytesServed = 0;
-        clipActivityAt = millis();
         info[0] = clipGeneration;
-        info[1] = publishedClipBytes;
+        info[1] = streamState == 0 ? publishedClipBytes / bleChunkBytes * bleChunkBytes : publishedClipBytes;
+        info[2] = streamState;
     }
     clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), sizeof(info));
     if (linked) clipInfoCharacteristic->notify();
@@ -176,48 +190,99 @@ void publishClip() {
 void updateAudio(uint32_t now) {
     if (M5.BtnA.wasPressed()) {
         pressedAt = now;
-        holdingForAudio = audioState != AudioState::Idle || sendingClip;
+        std::lock_guard<std::mutex> lock(clipMutex);
+        holdingForAudio = audioState != AudioState::Idle || sendingClip ||
+            (streamState == 1 && bleBytesServed < publishedClipBytes && now - clipActivityAt < transferIdleMs);
     }
     if (audioState == AudioState::Idle && M5.BtnA.isPressed() && !holdingForAudio &&
         now - pressedAt >= holdToRecordMs) {
         holdingForAudio = true;
-        clipReadyForUsb = false;
-        {
-            std::lock_guard<std::mutex> lock(clipMutex);
-            publishedClipBytes = 0;
-        }
-        clipSamples = 0;
-        audioState = clip && M5.Mic.begin() ? AudioState::Recording : AudioState::Error;
         audioStateSince = now;
+        usbRecording = !linked;
+        clipReadyForUsb = false;
+        usbClipSamples = 0;
+        if ((usbRecording && !usbClip) || !M5.Mic.begin()) {
+            audioState = AudioState::Error;
+            return;
+        }
+        if (!usbRecording) {
+            std::lock_guard<std::mutex> lock(clipMutex);
+            if (++clipGeneration == 0) ++clipGeneration;
+            publishedClipBytes = 0;
+            bleBytesServed = 0;
+            clipActivityAt = now;
+            streamState = 0;
+        }
+        audioState = AudioState::Recording;
+        if (!usbRecording) announceAudio();
     }
     if (M5.BtnA.wasReleased() && !holdingForAudio) tapButton(now);
+    if (audioState == AudioState::Error && now - audioStateSince >= sentDisplayMs) audioState = AudioState::Idle;
+    if (audioState != AudioState::Recording) return;
 
-    switch (audioState) {
-        case AudioState::Recording:
-            if (M5.BtnA.isPressed() && clipSamples < maxSamples) {
-                if (M5.Mic.isRecording() >= 2) break;
-                if (M5.Mic.record(clip + clipSamples, chunkSamples, sampleRate)) {
-                    clipSamples += chunkSamples;
-                } else {
-                    M5.Mic.end();
-                    audioState = AudioState::Error;
-                    audioStateSince = now;
-                }
+    if (usbRecording) {
+        if (M5.BtnA.isPressed() && usbClipSamples < usbMaxSamples) {
+            if (M5.Mic.isRecording() >= 2) return;
+            if (M5.Mic.record(usbClip + usbClipSamples, usbChunkSamples, usbSampleRate)) {
+                usbClipSamples += usbChunkSamples;
+                return;
+            }
+            usbClipSamples = 0;
+        } else if (M5.Mic.isRecording()) {
+            return;
+        }
+        M5.Mic.end();
+        clipReadyForUsb = usbClipSamples > 0;
+        audioState = clipReadyForUsb ? AudioState::Idle : AudioState::Error;
+        audioStateSince = now;
+        return;
+    }
+
+    bool interrupted = !linked;
+    while (!interrupted && M5.Mic.isRecording() < micPending) {
+        const auto &samples = micChunks[micHead];
+        micHead = (micHead + 1) % 2;
+        --micPending;
+        std::lock_guard<std::mutex> lock(clipMutex);
+        if (publishedClipBytes > UINT32_MAX - chunkSamples ||
+            publishedClipBytes - bleBytesServed + chunkSamples > ringBytes) {
+            interrupted = true;
+        } else {
+            for (auto sample : samples) {
+                audioRing[publishedClipBytes % ringBytes] = encodeSample(sample);
+                ++publishedClipBytes;
+            }
+        }
+    }
+
+    if (!interrupted && M5.BtnA.isPressed()) {
+        while (micPending < 2) {
+            if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], chunkSamples, sampleRate)) {
+                interrupted = true;
                 break;
             }
-            if (M5.Mic.isRecording()) break;
-            M5.Mic.end();
-            clipReadyForUsb = clipSamples > 0;
-            publishClip();
-            audioState = clipSamples ? AudioState::Idle : AudioState::Error;
-            audioStateSince = now;
-            break;
-        case AudioState::Error:
-            if (now - audioStateSince >= 1500) audioState = AudioState::Idle;
-            break;
-        case AudioState::Idle:
-            break;
+            ++micPending;
+        }
+        if (!interrupted) {
+            if (now - audioStateSince >= 120) {
+                audioStateSince = now;
+                announceAudio();
+            }
+            return;
+        }
     }
+    if (!interrupted && micPending) return;
+
+    M5.Mic.end();
+    micPending = 0;
+    {
+        std::lock_guard<std::mutex> lock(clipMutex);
+        streamState = interrupted ? 2 : 1;
+        clipActivityAt = now;
+    }
+    audioState = interrupted ? AudioState::Error : AudioState::Idle;
+    audioStateSince = now;
+    announceAudio();
 }
 
 void drawFace(uint32_t now) {
@@ -252,17 +317,18 @@ void drawFace(uint32_t now) {
     const char *hint = phoneLinked && recentTap ? "TAP SENT" : "HOLD TO RECORD";
     char transferText[14];
     switch (audioState) {
-        case AudioState::Recording:
+        case AudioState::Recording: {
             label = "Listening";
-            hint = "RELEASE TO SEND";
+            hint = usbRecording ? "RELEASE TO SEND" : "STREAMING TO PHONE";
             break;
+        }
         case AudioState::Error:
             label = "Audio error";
             hint = "TRY AGAIN";
             break;
         case AudioState::Idle: {
             std::lock_guard<std::mutex> lock(clipMutex);
-            if (!publishedClipBytes) break;
+            if (!publishedClipBytes || streamState != 1) break;
             const auto elapsed = millis() - clipActivityAt;
             if (bleBytesServed == publishedClipBytes && elapsed < sentDisplayMs) {
                 label = "Sent 100%";
@@ -295,8 +361,8 @@ void setup() {
     Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(20);
-    clip = static_cast<int16_t *>(heap_caps_malloc(
-        maxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    usbClip = static_cast<int16_t *>(heap_caps_malloc(
+        usbMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
     M5.Display.setBrightness(100);
     frame.createSprite(M5.Display.width(), M5.Display.height());

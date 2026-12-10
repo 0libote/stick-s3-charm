@@ -1,41 +1,32 @@
-# Dot bridge and push-to-talk
+# Local transcripts and the private Dot beta
 
-The first live experiment is a single update from a personal ChatGPT dot that changes the face on a Stick S3. Charm Link remains the Bluetooth controller.
+## Local-first workflow
 
-## Dot-to-charm updates
+Pair the Stick once in Charm Link, hold the blue button, speak, and release. The Stick sends the recording to the connected iPhone over encrypted Bluetooth. Charm Link transcribes it on-device when its speech recognizer supports the phone’s language. The latest transcript is held in app memory. Users can copy it to the local clipboard or open the iOS share sheet with the transcript as plain text.
 
-1. Dot invokes an authenticated MCP tool to publish an update.
-2. The bridge queues that update for the owner's Charm Link app and returns a queue receipt.
-3. While Charm Link is active and connected, it fetches the update and writes the mood over Bluetooth.
+Copy and paste into the Dot tab in the ChatGPT iPhone app is the manual Dot handoff. The user reviews and sends the message in ChatGPT. A user-created Shortcut can also appear in the share sheet if it accepts **Text** and has **Show in Share Sheet** enabled. Its actions and destination depend on how the user configured it. [Using your Dot](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) · [Share sheet shortcuts](https://support.apple.com/guide/shortcuts/apd163eb9f95/ios)
 
-Start with `set_charm_mood` and the existing `ready`, `working`, and `done` values. A second tool, `notify_charm`, could later show a short message after the firmware gains a notification screen. Keep button presses local to the phone and expose no tool for reading the phone, the Stick, or its activity. The MCP response can acknowledge acceptance without claiming that the display updated. Expire stale updates and let the latest mood replace queued moods.
+For hands-free delivery, the [self-hosted bridge setup](../self-hosted/README.md) covers an owner's private Cloudflare deployment, explicit iPhone opt-in, and a typed test before physical push-to-talk. The earlier Sites trial is recorded below.
 
-## Compatibility to prove first
+## Earlier private Sites beta
 
-OpenAI documents custom MCP write tools for eligible ChatGPT workspaces. OpenAI also documents shared plugin permissions across dots, ChatGPT Work, and Codex. Test whether the specific personal dot can actually invoke a custom write tool before committing to a hosted relay. In a test app, expose the mood tool, ask the dot to set the charm to Working, and verify that the authenticated tool receives the call. See [custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [dots permissions](https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs).
+MCP Events supports subscriptions with dots, subject to account and workspace controls. The private Sites-provisioned bridge advertises `voice_request.created`, implements subscription and unsubscribe, verifies the callback, and stores active subscriptions by owner. It signs outbound callbacks. A ChatGPT API response is a separate execution path and does not deliver a message to an existing personal Dot. [MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 
-Charm Link enables Bluetooth background processing and restores its connection to a remembered Stick. It uses Apple’s accessory picker on iOS 18 and later. Background relaunch after the user swipes the app away depends on the OS and pending Bluetooth activity. See [Apple’s Bluetooth restoration rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules).
+### Evidence so far
 
-## Push-to-talk on the Stick
+- The iPhone flow has been exercised with the actual Stick, including reconnect and a transcript appearing when Charm Link reopened.
+- The private bridge status tool works in the Dot, and `voice_request.created` was visible. With ongoing requests selected, both subscription attempts returned “The task service returned an unexpected error.” The task list showed no Charm task after either attempt. Bridge status reports no active subscription.
+- Read-only Sites logs show `events/list` at 17:07:25 UTC on 10 December 2026. The Worker handled `events/subscribe` at 17:17:42.199 and 17:18:02.852 UTC. Each was followed by `events/unsubscribe` within 0.25–0.30 seconds. All returned HTTP 200 with a Worker outcome of OK. A JSON-RPC error can have HTTP status 200. The sequence establishes that the calls reached the Worker. Callback verification, the database write, and the platform’s reason for unsubscribing remain unresolved. Real Dot receipt remains unverified.
 
-Hold the blue front button to record through the Stick S3's built-in microphone. Show Listening during capture, then stop recording on release and transcribe the clip. Send the transcript as the user's request, such as “Add batteries to my shopping list” or “Look into better clips for the charm and get back to me later.” Keep the display at Queued until the request has been submitted to the Dot. Show Done only after an explicit completion update.
+### Setup, check, and test
 
-Charm Link receives the completed clip over encrypted Bluetooth when the phone is linked, then transcribes it with on-device speech recognition. The iPhone is the companion for daily use and can work without a Mac. The USB relay is a development tool. Send only the transcript once the outbound route is configured, and preserve the request ID across retries.
-
-### Getting the request to the personal Dot
-
-[OpenAI documents MCP Events for dots](https://developers.openai.com/plugins/build/mcp-events). The owner connects the charm plugin, asks their Dot to subscribe to a `voice_request.created` event, and sets instructions for how to act on it. After the blue button is released, the relay transcribes the clip and publishes a signed event containing the request ID and text. The Dot can take up the request in the subscribed conversation. The owner can speak a new request without opening an app each time.
-
-The first integration test should send a typed transcript through that same event and confirm the owner's Dot receives it and acts on it. Then replace the typed input with a clip from the Stick. This checks account and workspace eligibility before adding audio transport. Use MCP tools in the same plugin for face changes and short status updates. The [Stick S3 microphone example](https://docs.m5stack.com/en/arduino/m5sticks3/mic) is the hardware baseline.
-
-[Dot email](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email) remains a fallback for eligible accounts where the event path is unavailable.
-
-Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype has demo moods, Bluetooth button events, local recording, transfer progress on the Stick, and transcription in Charm Link. The iPhone-to-Dot handoff still needs an authenticated, reachable MCP deployment and a live subscription. A cloud endpoint carries the MCP subscription and signed callback. The phone handles audio capture transfer and transcription.
-
+1. **Setup.** An eligible beta user connects the existing private plugin, verifies that its status tool responds, and confirms event discovery shows `voice_request.created`. This setup is optional for Charm users.
+2. **Check subscription.** For a future authorized attempt, record the UTC timestamp, selected Dot and workspace, task-service correlation ID if available, and whether a task appears. Correlate those with the bridge RPC response and stage logs. The local Worker source has stage-only diagnostics for receipt, validation, callback verification, storage, and unsubscribe completion. These diagnostics have not been deployed. A `callback_verification_failed` stage indicates bridge rejection. A `subscribe_completed` stage followed by `unsubscribe_completed` with no task would point to a rollback after the bridge accepted the subscription. If diagnostics stop at a database stage, check the matching Worker error. Keep payloads, callback URLs, and credentials out of logs.
+3. **Test delivery.** Once both the task and active subscription are visible, use a harmless typed phrase and ask the Dot to acknowledge it in the subscribed chat. Record callback acceptance and the Dot’s acknowledgement separately. Verify the self-hosted iPhone handoff separately. Mood and notification updates from the Dot remain design ideas.
 
 ## Mac bench tools
 
-Install pyserial in a Python 3.11 or later virtual environment, along with FFmpeg and whisper.cpp. Download a model from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main), then run the USB relay with the Stick's serial port.
+Install pyserial in a Python 3.11 or later virtual environment, along with FFmpeg and whisper.cpp. Download a model from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main), then run the USB relay with the Stick's serial port. Disconnect the iPhone from the Stick to use the five-second offline USB capture mode.
 
 ```sh
 brew install ffmpeg whisper.cpp
@@ -48,7 +39,7 @@ The relay prints each recognized clip and deletes its temporary audio files. Add
 
 The [local MCP Events prototype](../mac/charm_events.py) runs on loopback and uses distinct `CHARM_MCP_TOKEN` and `CHARM_INGEST_TOKEN` values from the environment. Supply a private database path with `--database`. The relay's optional `--publish` posts the transcript to the local bridge. The bridge accepts that request only when a verified subscription exists. A successful callback acknowledges receipt and ChatGPT processes the event asynchronously.
 
-This prototype has been exercised with a simulated callback. Before a real Dot subscription, connect through an authenticated HTTPS deployment or [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The local test bearer token is for local clients. Live ChatGPT needs a supported authentication configuration such as OAuth or an authenticated private tunnel adapter. Keep the separate ingestion endpoint private during the Mac bench test. Use a short typed phrase for the first live subscription test before connecting the phone's transcript submission.
+This local prototype has been exercised with a simulated callback. Its bearer token is for local clients. The separate Sites-hosted bridge uses Sites identity and is the private beta path described above.
 
 
 ## Private hosted test

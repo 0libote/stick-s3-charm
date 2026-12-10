@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "charm-private-bridge",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "vars": { "BRIDGE_ORIGIN": "https://charm-private-bridge.example.invalid" },
+  "workers_dev": true,
+  "preview_urls": false,
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "charm-private-bridge",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}

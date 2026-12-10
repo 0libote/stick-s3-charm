@@ -36,6 +36,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private let chunkBytes = 480
     private var clipData: CBCharacteristic?
     private var transfer: VoiceTransfer?
+    private var lastStreamGeneration: UInt32?
     private var transferTimeout: DispatchWorkItem?
 
     let voice = CharmVoice()
@@ -126,6 +127,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private func clearLink() {
         moodControl = nil
         clipData = nil
+        lastStreamGeneration = nil
         discovering = false
         if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
         selectedMood = nil
@@ -343,25 +345,61 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func startTransfer(_ info: Data) {
-        guard transfer == nil, let clipData, info.count == 8 else { return }
-        let generation = info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
-        let length = Int(info.withUnsafeBytes {
-            UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-        })
-        guard generation > 0, length > 0, length <= 180_000, length.isMultiple(of: 2) else { return }
-        voice.cancel()
-        voice.status = "Receiving voice clip…"
-        transfer = VoiceTransfer(generation: generation, length: length)
-        requestChunk(clipData)
+        guard let clipData, info.count == 8 || info.count == 12 else { return }
+        func field(_ offset: Int) -> UInt32 {
+            info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        }
+        let generation = field(0)
+        let length = Int(field(4))
+        let live = info.count == 12
+        let state = live ? field(8) : 1
+        guard generation > 0 else { return }
+        if live {
+            if state == 2 {
+                lastStreamGeneration = generation
+                failTransfer("Live audio was interrupted. Move the Stick closer and try again.")
+                return
+            }
+            guard state <= 1, state == 1 || length.isMultiple(of: chunkBytes) else { return }
+        } else {
+            guard length > 0, length <= CharmVoice.maxClipBytes, length.isMultiple(of: 2) else { return }
+        }
+        if let transfer {
+            guard transfer.generation == generation, transfer.live == live, length >= transfer.length else { return }
+            transfer.length = length
+            transfer.complete = state == 1
+        } else {
+            guard !live || lastStreamGeneration != generation else { return }
+            voice.cancel()
+            transfer = VoiceTransfer(generation: generation, length: length, live: live, complete: state == 1)
+            if live {
+                lastStreamGeneration = generation
+                voice.beginLive()
+            } else {
+                voice.status = "Receiving voice clip…"
+            }
+        }
+        advanceTransfer(clipData)
     }
 
-    private func requestChunk(_ characteristic: CBCharacteristic) {
-        guard let transfer else { return }
-        var command = Data()
-        command.appendLittleEndian(transfer.generation)
-        command.appendLittleEndian(UInt32(transfer.audio.count))
-        peripheral?.writeValue(command, for: characteristic, type: .withResponse)
-
+    private func advanceTransfer(_ characteristic: CBCharacteristic) {
+        guard let transfer, transfer.pendingBytes == 0 else { return }
+        let remaining = transfer.length - transfer.offset
+        if remaining == 0 && transfer.complete {
+            transferTimeout?.cancel()
+            transferTimeout = nil
+            self.transfer = nil
+            if transfer.live { voice.endLive() }
+            else { voice.transcribe(transfer.audio) }
+            return
+        }
+        if remaining > 0 {
+            transfer.pendingBytes = min(chunkBytes, remaining)
+            var command = Data()
+            command.appendLittleEndian(transfer.generation)
+            command.appendLittleEndian(UInt32(transfer.offset))
+            peripheral?.writeValue(command, for: characteristic, type: .withResponse)
+        }
         transferTimeout?.cancel()
         let timeout = DispatchWorkItem { [weak self] in
             self?.failTransfer("Voice transfer timed out. Try another recording.")
@@ -371,31 +409,30 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func receiveChunk(_ data: Data) {
-        guard let clipData, let transfer else { return }
-        let expected = min(chunkBytes, transfer.length - transfer.audio.count)
-        guard data.count == expected else {
+        guard let clipData, let transfer, transfer.pendingBytes > 0 else { return }
+        guard data.count == transfer.pendingBytes else {
             failTransfer("Recording changed or the audio transfer was incomplete.")
             return
         }
-        transfer.audio.append(data)
-        let percentage = transfer.audio.count * 100 / transfer.length
-        if percentage - transfer.displayedPercentage >= 5 {
-            transfer.displayedPercentage = percentage
-            voice.status = "Receiving voice clip… \(percentage)%"
-        }
-        if transfer.audio.count == transfer.length {
-            transferTimeout?.cancel()
-            transferTimeout = nil
-            self.transfer = nil
-            voice.transcribe(transfer.audio)
+        transfer.offset += data.count
+        transfer.pendingBytes = 0
+        if transfer.live {
+            voice.appendLive(data)
         } else {
-            requestChunk(clipData)
+            transfer.audio.append(data)
+            let percentage = transfer.offset * 100 / transfer.length
+            if percentage - transfer.displayedPercentage >= 5 {
+                transfer.displayedPercentage = percentage
+                voice.status = "Receiving voice clip… \(percentage)%"
+            }
         }
+        advanceTransfer(clipData)
     }
 
     private func failTransfer(_ message: String) {
         transferTimeout?.cancel()
         transferTimeout = nil
+        if transfer?.live == true { voice.interruptLive() }
         transfer = nil
         voice.status = message
     }
@@ -427,6 +464,7 @@ struct CharmLinkApp: App {
 
 private struct CharmLinkView: View {
     @ObservedObject var charm: CharmConnection
+    @Environment(\.scenePhase) private var scenePhase
     @State private var previewMood: Mood = .ready
 
     var body: some View {
@@ -460,6 +498,7 @@ private struct CharmLinkView: View {
                         .font(.subheadline)
                 }
                 VoiceResultView(voice: charm.voice)
+                CharmDeliveryControls(delivery: charm.voice.delivery)
                 Button {
                     if charm.connecting || charm.connected { charm.disconnect() }
                     else { charm.connect() }
@@ -477,6 +516,9 @@ private struct CharmLinkView: View {
         }
         .background(Color(red: 0.035, green: 0.06, blue: 0.085).ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active { charm.voice.delivery.resume() }
+        }
     }
 
     private var currentMood: Mood { charm.selectedMood ?? previewMood }

@@ -1,0 +1,19 @@
+{
+  "name": "charm-private-bridge",
+  "version": "1.0.0",
+  "description": "Single-owner Stick S3 Charm bridge",
+  "scripts": {
+    "configure": "node configure.mjs",
+    "test": "npm run check && node --test",
+    "check": "wrangler deploy --dry-run --outdir .wrangler/build"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261208.0",
+    "wrangler": "4.173.0"
+  }
+}

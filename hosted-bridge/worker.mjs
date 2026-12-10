@@ -72,7 +72,6 @@ function callbackURL(value) {
   const openAIHost = host === "chatgpt.com" || host.endsWith(".chatgpt.com") ||
     host === "api.openai.com" || host.endsWith(".api.openai.com");
   if (url.protocol !== "https:" || url.port || url.username || url.password || url.hash || !openAIHost) {
-    console.warn("Rejected MCP callback origin", url.origin);
     throw new Error("Callback origin is not on the OpenAI allowlist");
   }
   return url.href;
@@ -116,35 +115,50 @@ async function activeSubscriptions(db, owner) {
 }
 
 async function changeSubscription(db, owner, method, params, id) {
+  const stage = (outcome) => console.log("Charm subscription", { method, stage: outcome });
+  stage("received");
   let url;
   const delivery = params.delivery;
   const args = params.arguments ?? {};
   if (params.name !== eventName || typeof args !== "object" || Array.isArray(args) ||
       Object.keys(args).length !== 0 || delivery?.mode !== "webhook") {
+    stage("invalid_event_or_arguments");
     return failure(id, -32602, "Expected voice_request.created with webhook delivery");
   }
   try { url = callbackURL(delivery.url); }
-  catch { return failure(id, -32015, "Callback origin not allowed", { reason: "callback_not_allowed" }); }
+  catch {
+    stage("callback_origin_rejected");
+    return failure(id, -32015, "Callback origin not allowed", { reason: "callback_not_allowed" });
+  }
 
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify([owner, eventName, url]))));
   const subID = "sub_" + Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
   if (method === "events/unsubscribe") {
+    stage("deleting");
     await db.prepare("DELETE FROM subscriptions WHERE id = ? AND owner = ?").bind(subID, owner).run();
+    stage("unsubscribe_completed");
     return result(id, {});
   }
   try { signingBytes(delivery.secret); }
-  catch { return failure(id, -32602, "Invalid signing secret"); }
+  catch {
+    stage("invalid_signing_secret");
+    return failure(id, -32602, "Invalid signing secret");
+  }
   if (params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs <= 0)) {
+    stage("invalid_lifetime");
     return failure(id, -32602, "Invalid subscription lifetime");
   }
   const now = new Date().toISOString();
   const expiry = new Date(Date.now() + Math.min(params.ttlMs ?? 3600000, 86400000)).toISOString();
+  stage("checking_existing_subscription");
   const previous = await db.prepare("SELECT secret, expiry FROM subscriptions WHERE id = ? AND owner = ?")
     .bind(subID, owner).first();
   if (previous?.secret !== delivery.secret || previous.expiry <= now) {
     if (!previous && (await activeSubscriptions(db, owner)).length >= 5) {
+      stage("subscription_limit");
       return failure(id, -32602, "Unsubscribe an existing event before adding another");
     }
+    stage("verifying_callback");
     try {
       const challenge = crypto.randomUUID();
       const response = await sendWebhook({ id: subID, callback_url: url, secret: delivery.secret },
@@ -160,13 +174,16 @@ async function changeSubscription(db, owner, method, params, id) {
       for (let i = 0; i < expected.length; i++) difference |= expected[i] ^ (answer[i] ?? 0);
       if (difference !== 0) throw new Error("Callback verification challenge did not match");
     } catch {
+      stage("callback_verification_failed");
       return failure(id, -32015, "Could not verify callback", { reason: "challenge_failed" });
     }
+    stage("callback_verified");
   }
+  stage("saving");
   await db.prepare(
     "INSERT INTO subscriptions VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, expiry = excluded.expiry",
   ).bind(subID, owner, url, delivery.secret, expiry).run();
-  console.log("Charm voice subscription accepted");
+  stage("subscribe_completed");
   return result(id, { id: subID, refreshBefore: expiry, cursor: null, truncated: false });
 }
 
