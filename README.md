@@ -4,7 +4,7 @@ A pocket companion inspired by Muse Charm, built with M5Stack Stick S3 firmware 
 
 The Stick shows a blinking, floating face with three demo moods. Tap the front button to cycle moods while the Stick is offline. Connect from Charm Link to change the mood from your phone and see when you press the Stick's button. The phone also previews the moods on its own.
 
-Hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick plays the clip through its own speaker. This is a local audio test. The clip lives in memory and is overwritten by the next recording.
+Hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick plays the clip through its own speaker. The clip lives in memory and is overwritten by the next recording. With Charm Link open and connected, the Stick also transfers the clip over Bluetooth for on-device transcription.
 
 ## Firmware
 
@@ -33,11 +33,11 @@ xcodegen generate
 open CharmLink.xcodeproj
 ```
 
-In Xcode, select your Apple account's team under **Signing & Capabilities** and select your iPhone as the Run destination. After installing the app, tap **Connect Stick S3** and allow Bluetooth access. Pick each mood and check that the face changes on the Stick. Press the Stick's front button and check that the app shows the press time. Disconnect and check that the button cycles moods again.
+In Xcode, select your Apple account's team under **Signing & Capabilities** and select your iPhone as the Run destination. After installing the app, tap **Connect Stick S3** and allow Bluetooth access. Pick each mood and check that the face changes on the Stick. Press the Stick's front button and check that the app shows the press time. Hold the button, say a phrase, and check that its transcript appears in the app. Allow Bluetooth pairing and Speech Recognition if prompted. Disconnect and check that short taps cycle moods again.
 
 ## ChatGPT dots
 
-Ready, Working and Done are local demo moods. The Bluetooth prototype exchanges only mood and button values and uses an unbonded connection. It runs without Wi-Fi or a ChatGPT account. The [Dot bridge and push-to-talk design](docs/dot-bridge.md) covers blue-button voice requests, MCP Events to hand requests to the Dot, and MCP tools for face changes and notifications.
+Ready, Working and Done are local demo moods. The charm and iPhone can exchange moods, button events, and voice clips without Wi-Fi or a ChatGPT account. Voice audio uses an encrypted Bluetooth link and on-device speech recognition when supported for the iPhone’s language. The [Dot bridge and push-to-talk design](docs/dot-bridge.md) covers blue-button voice requests, MCP Events to hand requests to the Dot, and MCP tools for face changes and notifications.
 
 ## License
 

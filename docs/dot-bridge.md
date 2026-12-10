@@ -20,7 +20,7 @@ The initial Bluetooth controller expects the app to be open. Delivery while the 
 
 Hold the blue front button to record through the Stick S3's built-in microphone. Show Listening during capture, then stop recording on release and transcribe the clip. Send the transcript as the user's request, such as “Add batteries to my shopping list” or “Look into better clips for the charm and get back to me later.” Keep the display at Queued until the request has been submitted to the Dot. Show Done only after an explicit completion update.
 
-Start with a local recording and playback check on the Stick. Then use a Mac relay for the first end-to-end test so the iPhone can come later. Give each recording a single submission ID so retrying a network failure does not send the same request twice. Keep the audio local during the capture test, and send only the transcript once the outbound route is configured.
+Charm Link receives the completed clip over encrypted Bluetooth while the app is open and connected, then transcribes it with on-device speech recognition. The iPhone is the companion for daily use and can work without a Mac. The USB relay is a development tool. Send only the transcript once the outbound route is configured, and preserve the request ID across retries.
 
 ### Getting the request to the personal Dot
 
@@ -30,4 +30,22 @@ The first integration test should send a typed transcript through that same even
 
 [Dot email](https://help.openai.com/en/articles/20001732-set-up-and-use-your-dots-email) remains a fallback for eligible accounts where the event path is unavailable.
 
-Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype currently has demo moods, Bluetooth button events, and a local recording and playback test. Transcription, request submission, and MCP updates are proposed.
+Notes and requests for later are a good first test. List updates depend on the Dot having access to the specific list and permission to edit it. The prototype has demo moods, Bluetooth button events, local recording and playback, and transcription in Charm Link. The iPhone-to-Dot handoff still needs an authenticated, reachable MCP deployment and a live subscription. A cloud endpoint carries the MCP subscription and signed callback. The phone handles audio capture transfer and transcription.
+
+
+## Mac bench tools
+
+Install pyserial in a Python 3.11 or later virtual environment, along with FFmpeg and whisper.cpp. Download a model from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main), then run the USB relay with the Stick's serial port.
+
+```sh
+brew install ffmpeg whisper.cpp
+python3 -m venv .venv
+.venv/bin/pip install -r mac/requirements.txt
+.venv/bin/python mac/charm_relay.py --port /dev/cu.usbmodemYOURPORT --model /path/to/ggml-base.en-q5_1.bin
+```
+
+The relay prints each recognized clip and deletes its temporary audio files. Add `--once` to exit after one recording. Leave the serial port free while flashing firmware.
+
+The [local MCP Events prototype](../mac/charm_events.py) runs on loopback and uses distinct `CHARM_MCP_TOKEN` and `CHARM_INGEST_TOKEN` values from the environment. Supply a private database path with `--database`. The relay's optional `--publish` posts the transcript to the local bridge. The bridge accepts that request only when a verified subscription exists. A successful callback acknowledges receipt and ChatGPT processes the event asynchronously.
+
+This prototype has been exercised with a simulated callback. Before a real Dot subscription, connect through an authenticated HTTPS deployment or [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The local test bearer token is for local clients. Live ChatGPT needs a supported authentication configuration such as OAuth or an authenticated private tunnel adapter. Keep the separate ingestion endpoint private during the Mac bench test. Use a short typed phrase for the first live subscription test before connecting the phone's transcript submission.

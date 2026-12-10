@@ -27,6 +27,14 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private let service = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A01")
     private let moodID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A02")
     private let tapID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A03")
+    private let clipInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A04")
+    private let clipDataID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A05")
+    private let chunkBytes = 480
+    private var clipData: CBCharacteristic?
+    private var transfer: VoiceTransfer?
+    private var transferTimeout: DispatchWorkItem?
+
+    let voice = CharmVoice()
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var moodControl: CBCharacteristic?
@@ -61,6 +69,8 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private func reset(status: String) {
         peripheral = nil
         moodControl = nil
+        clipData = nil
+        if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
         selectedMood = nil
         lastTap = nil
         connecting = false
@@ -113,7 +123,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             failSetup(peripheral)
             return
         }
-        peripheral.discoverCharacteristics([moodID, tapID], for: charmService)
+        peripheral.discoverCharacteristics([moodID, tapID, clipInfoID, clipDataID], for: charmService)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -127,11 +137,22 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         moodControl = mood
         peripheral.setNotifyValue(true, for: mood)
         peripheral.setNotifyValue(true, for: tap)
+        if let info = service.characteristics?.first(where: { $0.uuid == clipInfoID }),
+           let data = service.characteristics?.first(where: { $0.uuid == clipDataID }) {
+            clipData = data
+            peripheral.setNotifyValue(true, for: info)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == clipInfoID {
+            if error != nil || !characteristic.isNotifying {
+                voice.status = "Voice clips unavailable on this connection."
+            }
+            return
+        }
         guard error == nil, characteristic.isNotifying else {
             failSetup(peripheral)
             return
@@ -146,8 +167,18 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard self.peripheral == peripheral, error == nil,
-              let value = characteristic.value, value.count == 1, let byte = value.first else { return }
+        guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == clipInfoID || characteristic.uuid == clipDataID {
+            guard error == nil, let data = characteristic.value else {
+                failTransfer("Couldn’t read the voice clip.")
+                return
+            }
+            if characteristic.uuid == clipInfoID { startTransfer(data) }
+            else { receiveChunk(data) }
+            return
+        }
+        guard error == nil, let value = characteristic.value, value.count == 1,
+              let byte = value.first else { return }
         if characteristic.uuid == moodID {
             selectedMood = Mood(rawValue: byte)
             if connected { status = "Charm connected" }
@@ -157,8 +188,72 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard self.peripheral == peripheral, error != nil else { return }
-        status = "Mood update failed. Try again."
+        guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == clipDataID {
+            guard transfer != nil else { return }
+            if error == nil { peripheral.readValue(for: characteristic) }
+            else { failTransfer("Couldn’t request audio. Check Bluetooth pairing and try again.") }
+        } else if error != nil {
+            status = "Mood update failed. Try again."
+        }
+    }
+
+    private func startTransfer(_ info: Data) {
+        guard transfer == nil, let clipData, info.count == 8 else { return }
+        let generation = info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
+        let length = Int(info.withUnsafeBytes {
+            UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
+        })
+        guard generation > 0, length > 0, length <= 180_000, length.isMultiple(of: 2) else { return }
+        voice.cancel()
+        voice.status = "Receiving voice clip…"
+        transfer = VoiceTransfer(generation: generation, length: length)
+        requestChunk(clipData)
+    }
+
+    private func requestChunk(_ characteristic: CBCharacteristic) {
+        guard let transfer else { return }
+        var command = Data()
+        command.appendLittleEndian(transfer.generation)
+        command.appendLittleEndian(UInt32(transfer.audio.count))
+        peripheral?.writeValue(command, for: characteristic, type: .withResponse)
+
+        transferTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.failTransfer("Voice transfer timed out. Try another recording.")
+        }
+        transferTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+    }
+
+    private func receiveChunk(_ data: Data) {
+        guard let clipData, let transfer else { return }
+        let expected = min(chunkBytes, transfer.length - transfer.audio.count)
+        guard data.count == expected else {
+            failTransfer("Recording changed or the audio transfer was incomplete.")
+            return
+        }
+        transfer.audio.append(data)
+        let percentage = transfer.audio.count * 100 / transfer.length
+        if percentage - transfer.displayedPercentage >= 5 {
+            transfer.displayedPercentage = percentage
+            voice.status = "Receiving voice clip… \(percentage)%"
+        }
+        if transfer.audio.count == transfer.length {
+            transferTimeout?.cancel()
+            transferTimeout = nil
+            self.transfer = nil
+            voice.transcribe(transfer.audio)
+        } else {
+            requestChunk(clipData)
+        }
+    }
+
+    private func failTransfer(_ message: String) {
+        transferTimeout?.cancel()
+        transferTimeout = nil
+        transfer = nil
+        voice.status = message
     }
 
     private func failSetup(_ peripheral: CBPeripheral) {
@@ -203,6 +298,7 @@ struct CharmLinkApp: App {
                               systemImage: "hand.tap")
                             .font(.subheadline)
                     }
+                    VoiceResultView(voice: charm.voice)
                     Button {
                         if charm.connecting || charm.connected { charm.disconnect() }
                         else { charm.connect() }

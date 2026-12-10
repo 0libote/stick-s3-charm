@@ -1,14 +1,19 @@
 #include <Arduino.h>
 #include <BLE2902.h>
 #include <BLEDevice.h>
+#include <BLESecurity.h>
 #include <M5Unified.h>
 #include <atomic>
 #include <esp_heap_caps.h>
+#include <mutex>
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
 constexpr char moodId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A02";
 constexpr char tapId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A03";
+constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
+constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
+constexpr size_t bleChunkBytes = 480;
 
 enum Mood : uint8_t { Ready, Working, Done, MoodCount };
 const char *const moodNames[] = {"Ready", "Working", "Done"};
@@ -19,6 +24,7 @@ std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
 BLECharacteristic *moodCharacteristic;
 BLECharacteristic *tapCharacteristic;
+BLECharacteristic *clipInfoCharacteristic;
 M5Canvas frame(&M5.Display);
 Mood mood = Ready;
 uint8_t tapCount = 0;
@@ -37,6 +43,15 @@ size_t clipSamples = 0;
 uint32_t pressedAt = 0;
 uint32_t audioStateSince = 0;
 bool holdingForAudio = false;
+bool clipReadyForUsb = false;
+bool sendingClip = false;
+size_t usbBytesSent = 0;
+uint32_t lastUsbWrite = 0;
+std::mutex clipMutex;
+uint32_t clipGeneration = 0;
+size_t publishedClipBytes = 0;
+uint32_t requestedGeneration = 0;
+uint32_t requestedOffset = 0;
 
 class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
@@ -57,7 +72,31 @@ class MoodCallbacks : public BLECharacteristicCallbacks {
     }
 };
 
+class ClipCallbacks : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic *characteristic) override {
+        const auto bytes = characteristic->getValue();
+        std::lock_guard<std::mutex> lock(clipMutex);
+        requestedGeneration = 0;
+        if (bytes.size() != 2 * sizeof(uint32_t)) return;
+        memcpy(&requestedGeneration, bytes.data(), sizeof(uint32_t));
+        memcpy(&requestedOffset, bytes.data() + sizeof(uint32_t), sizeof(uint32_t));
+    }
+
+    void onRead(BLECharacteristic *characteristic) override {
+        std::lock_guard<std::mutex> lock(clipMutex);
+        if (!requestedGeneration || requestedGeneration != clipGeneration ||
+            requestedOffset >= publishedClipBytes || requestedOffset % bleChunkBytes != 0) {
+            characteristic->setValue("");
+            return;
+        }
+        const size_t length = min(bleChunkBytes, publishedClipBytes - requestedOffset);
+        auto *bytes = reinterpret_cast<uint8_t *>(clip);
+        characteristic->setValue(bytes + requestedOffset, length);
+    }
+};
+
 ConnectionCallbacks connectionCallbacks;
+ClipCallbacks clipCallbacks;
 MoodCallbacks moodCallbacks;
 
 void setMood(Mood nextMood) {
@@ -79,14 +118,65 @@ void tapButton(uint32_t now) {
     }
 }
 
+void updateUsb(uint32_t now) {
+    constexpr size_t usbChunkBytes = 512;
+    constexpr uint32_t usbTimeoutMs = 1000;
+
+    if (Serial.available() && Serial.read() == 'C' && !sendingClip) {
+        if (!clipReadyForUsb) {
+            Serial.println("CHARM WAIT");
+        } else {
+            Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(clipSamples));
+            usbBytesSent = 0;
+            lastUsbWrite = now;
+            sendingClip = true;
+        }
+    }
+    if (!sendingClip) return;
+
+    const size_t clipBytes = clipSamples * sizeof(*clip);
+    const size_t bytesToWrite = min(usbChunkBytes, clipBytes - usbBytesSent);
+    if (Serial.availableForWrite() >= static_cast<int>(bytesToWrite)) {
+        const auto *bytes = reinterpret_cast<const uint8_t *>(clip);
+        const size_t written = Serial.write(bytes + usbBytesSent, bytesToWrite);
+        usbBytesSent += written;
+        if (written) lastUsbWrite = now;
+    }
+    if (usbBytesSent == clipBytes) {
+        clipReadyForUsb = false;
+        sendingClip = false;
+    } else if (now - lastUsbWrite >= usbTimeoutMs) {
+        sendingClip = false;
+    }
+}
+
+void publishClip() {
+    if (!clipSamples) return;
+    uint32_t info[2];
+    {
+        std::lock_guard<std::mutex> lock(clipMutex);
+        if (++clipGeneration == 0) ++clipGeneration;
+        publishedClipBytes = clipSamples * sizeof(*clip);
+        info[0] = clipGeneration;
+        info[1] = publishedClipBytes;
+    }
+    clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), sizeof(info));
+    if (linked) clipInfoCharacteristic->notify();
+}
+
 void updateAudio(uint32_t now) {
     if (M5.BtnA.wasPressed()) {
         pressedAt = now;
-        holdingForAudio = audioState != AudioState::Idle;
+        holdingForAudio = audioState != AudioState::Idle || sendingClip;
     }
     if (audioState == AudioState::Idle && M5.BtnA.isPressed() && !holdingForAudio &&
         now - pressedAt >= holdToRecordMs) {
         holdingForAudio = true;
+        clipReadyForUsb = false;
+        {
+            std::lock_guard<std::mutex> lock(clipMutex);
+            publishedClipBytes = 0;
+        }
         clipSamples = 0;
         audioState = clip && M5.Mic.begin() ? AudioState::Recording : AudioState::Error;
         audioStateSince = now;
@@ -108,6 +198,8 @@ void updateAudio(uint32_t now) {
             }
             if (M5.Mic.isRecording()) break;
             M5.Mic.end();
+            clipReadyForUsb = clipSamples > 0;
+            publishClip();
             audioState = clipSamples && M5.Speaker.begin()
                 ? AudioState::WarmingSpeaker
                 : AudioState::Error;
@@ -178,6 +270,9 @@ void drawFace(uint32_t now) {
 
 void setup() {
     M5.begin(M5.config());
+    Serial.setTxBufferSize(1024);
+    Serial.begin(115200);
+    Serial.setTxTimeoutMs(20);
     M5.Speaker.end();
     M5.Mic.end();
     M5.Speaker.setVolume(150);
@@ -188,9 +283,14 @@ void setup() {
     frame.createSprite(M5.Display.width(), M5.Display.height());
 
     BLEDevice::init("Charm");
+    BLEDevice::setMTU(247);
+    BLESecurity audioSecurity;
+    audioSecurity.setAuthenticationMode(ESP_LE_AUTH_BOND);
+    audioSecurity.setCapability(ESP_IO_CAP_NONE);
+    audioSecurity.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     auto *server = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
-    auto *service = server->createService(serviceId);
+    auto *service = server->createService(BLEUUID(serviceId), 20);
     moodCharacteristic = service->createCharacteristic(
         moodId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
             BLECharacteristic::PROPERTY_NOTIFY);
@@ -198,6 +298,12 @@ void setup() {
     moodCharacteristic->addDescriptor(new BLE2902());
     tapCharacteristic = service->createCharacteristic(tapId, BLECharacteristic::PROPERTY_NOTIFY);
     tapCharacteristic->addDescriptor(new BLE2902());
+    clipInfoCharacteristic = service->createCharacteristic(clipInfoId, BLECharacteristic::PROPERTY_NOTIFY);
+    clipInfoCharacteristic->addDescriptor(new BLE2902());
+    auto *clipData = service->createCharacteristic(
+        clipDataId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+    clipData->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
+    clipData->setCallbacks(&clipCallbacks);
     setMood(Ready);
     service->start();
 
@@ -216,6 +322,7 @@ void loop() {
 
     const uint32_t now = millis();
     updateAudio(now);
+    updateUsb(now);
 
     static uint32_t lastFrame = 0;
     if (now - lastFrame >= 33) {
