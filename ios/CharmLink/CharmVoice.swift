@@ -1,5 +1,6 @@
 import Speech
 import SwiftUI
+import UIKit
 
 final class VoiceTransfer {
     let generation: UInt32
@@ -29,6 +30,7 @@ final class CharmVoice: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var activeClip: UUID?
     private var audioFile: URL?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     func cancel() {
         finish()
@@ -40,6 +42,10 @@ final class CharmVoice: ObservableObject {
         let id = UUID()
         activeClip = id
         status = "Preparing transcription…"
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Transcribe charm recording") { [weak self] in
+            guard let self, self.activeClip == id else { return }
+            self.fail("iPhone paused transcription. Open Charm Link and record again.")
+        }
         SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
             DispatchQueue.main.async {
                 guard let self, self.activeClip == id else { return }
@@ -59,7 +65,7 @@ final class CharmVoice: ObservableObject {
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("charm-" + id.uuidString + ".wav")
         do {
-            try waveFile(audio).write(to: url, options: .atomic)
+            try waveFile(audio).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             fail("Couldn’t prepare audio for transcription.")
             return
@@ -98,6 +104,10 @@ final class CharmVoice: ObservableObject {
         task = nil
         if let audioFile { try? FileManager.default.removeItem(at: audioFile) }
         audioFile = nil
+        if backgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
     }
 
     private func waveFile(_ pcm: Data) -> Data {

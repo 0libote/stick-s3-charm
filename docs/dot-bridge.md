@@ -14,13 +14,13 @@ Start with `set_charm_mood` and the existing `ready`, `working`, and `done` valu
 
 OpenAI documents custom MCP write tools for eligible ChatGPT workspaces. OpenAI also documents shared plugin permissions across dots, ChatGPT Work, and Codex. Test whether the specific personal dot can actually invoke a custom write tool before committing to a hosted relay. In a test app, expose the mood tool, ask the dot to set the charm to Working, and verify that the authenticated tool receives the call. See [custom MCP servers](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [dots permissions](https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs).
 
-The initial Bluetooth controller expects the app to be open. Delivery while the phone is locked needs a separate iOS background and push delivery test on a real phone. A queued notification can remain available for the next time the app opens.
+Charm Link enables Bluetooth background processing and restores its connection to a remembered Stick. It uses Apple’s accessory picker on iOS 18 and later. Background relaunch after the user swipes the app away depends on the OS and pending Bluetooth activity. See [Apple’s Bluetooth restoration rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules).
 
 ## Push-to-talk on the Stick
 
 Hold the blue front button to record through the Stick S3's built-in microphone. Show Listening during capture, then stop recording on release and transcribe the clip. Send the transcript as the user's request, such as “Add batteries to my shopping list” or “Look into better clips for the charm and get back to me later.” Keep the display at Queued until the request has been submitted to the Dot. Show Done only after an explicit completion update.
 
-Charm Link receives the completed clip over encrypted Bluetooth while the app is open and connected, then transcribes it with on-device speech recognition. The iPhone is the companion for daily use and can work without a Mac. The USB relay is a development tool. Send only the transcript once the outbound route is configured, and preserve the request ID across retries.
+Charm Link receives the completed clip over encrypted Bluetooth when the phone is linked, then transcribes it with on-device speech recognition. The iPhone is the companion for daily use and can work without a Mac. The USB relay is a development tool. Send only the transcript once the outbound route is configured, and preserve the request ID across retries.
 
 ### Getting the request to the personal Dot
 

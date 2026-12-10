@@ -1,5 +1,6 @@
 import CoreBluetooth
 import SwiftUI
+import UIKit
 
 enum Mood: UInt8, CaseIterable, Identifiable {
     case ready, working, done
@@ -24,6 +25,9 @@ enum Mood: UInt8, CaseIterable, Identifiable {
 }
 
 final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    private static let rememberedKey = "RememberedCharmIdentifier"
+    private static let restorationID = "personal.sticks3.charmlink.central"
+
     private let service = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A01")
     private let moodID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A02")
     private let tapID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A03")
@@ -38,6 +42,11 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var moodControl: CBCharacteristic?
+    private var rememberedID: UUID?
+    private var wantsConnection = false
+    private var retry: DispatchWorkItem?
+    private var discovering = false
+    private var accessorySetup: AnyObject?
 
     @Published private(set) var status = "Disconnected"
     @Published private(set) var connecting = false
@@ -45,20 +54,68 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     @Published private(set) var selectedMood: Mood?
     @Published private(set) var lastTap: Date?
 
+    override init() {
+        super.init()
+        rememberedID = UserDefaults.standard.string(forKey: Self.rememberedKey)
+            .flatMap(UUID.init(uuidString:))
+        if #available(iOS 18.0, *) {
+            accessorySetup = CharmAccessorySetup(service: service) { [weak self] identifier in
+                guard self?.rememberedID == identifier else { return }
+                self?.disconnect()
+            }
+        }
+        if rememberedID != nil { connect() }
+    }
+
     func connect() {
+        wantsConnection = true
         connecting = true
+        if rememberedID == nil, #available(iOS 18.0, *),
+           let setup = accessorySetup as? CharmAccessorySetup {
+            status = "Choose your Stick S3…"
+            setup.choose { [weak self] identifier in
+                guard let self, self.wantsConnection else { return }
+                guard let identifier else {
+                    self.disconnect()
+                    return
+                }
+                self.rememberedID = identifier
+                self.startBluetooth()
+            }
+        } else {
+            startBluetooth()
+        }
+    }
+
+    private func startBluetooth() {
         status = "Starting Bluetooth…"
         if let central {
             centralManagerDidUpdateState(central)
         } else {
-            central = CBCentralManager(delegate: self, queue: .main)
+            central = CBCentralManager(
+                delegate: self,
+                queue: .main,
+                options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restorationID]
+            )
         }
     }
 
     func disconnect() {
-        central?.stopScan()
-        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
-        reset(status: "Disconnected")
+        wantsConnection = false
+        if #available(iOS 18.0, *) {
+            (accessorySetup as? CharmAccessorySetup)?.cancelChoice()
+        }
+        rememberedID = nil
+        UserDefaults.standard.removeObject(forKey: Self.rememberedKey)
+        retry?.cancel()
+        retry = nil
+        if let central, central.state == .poweredOn {
+            central.stopScan()
+            if let peripheral { central.cancelPeripheralConnection(peripheral) }
+        }
+        peripheral = nil
+        clearLink()
+        status = "Disconnected"
     }
 
     func setMood(_ mood: Mood) {
@@ -66,55 +123,135 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         peripheral?.writeValue(Data([mood.rawValue]), for: moodControl, type: .withResponse)
     }
 
-    private func reset(status: String) {
-        peripheral = nil
+    private func clearLink() {
         moodControl = nil
         clipData = nil
+        discovering = false
         if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
         selectedMood = nil
         lastTap = nil
         connecting = false
         connected = false
-        self.status = status
+    }
+
+    private func findCharm(_ central: CBCentralManager) {
+        guard wantsConnection, central.state == .poweredOn, retry == nil else { return }
+        if let peripheral {
+            switch peripheral.state {
+            case .connected: discoverLink(peripheral)
+            case .disconnected: requestConnection(peripheral, via: central)
+            default: break
+            }
+            return
+        }
+        connecting = true
+        if let rememberedID, let known = central.retrievePeripherals(withIdentifiers: [rememberedID]).first {
+            peripheral = known
+            known.delegate = self
+            if known.state == .connected { discoverLink(known) }
+            else if known.state == .disconnected { requestConnection(known, via: central) }
+        } else if !central.isScanning {
+            status = "Looking for your charm…"
+            central.scanForPeripherals(withServices: [service])
+        }
+    }
+
+    private func requestConnection(_ peripheral: CBPeripheral, via central: CBCentralManager) {
+        connecting = true
+        status = rememberedID == nil ? "Connecting…" : "Waiting for your charm…"
+        central.connect(peripheral, options: [CBConnectPeripheralOptionEnableAutoReconnect: true])
+    }
+
+    private func discoverLink(_ peripheral: CBPeripheral) {
+        guard !discovering, !connected else { return }
+        discovering = true
+        connecting = true
+        peripheral.discoverServices([service])
+    }
+
+    private func retryConnection(_ central: CBCentralManager) {
+        guard wantsConnection else { return }
+        connecting = true
+        status = "Waiting for your charm…"
+        retry?.cancel()
+        let retry = DispatchWorkItem { [weak self, weak central] in
+            guard let self, let central else { return }
+            self.retry = nil
+            self.findCharm(central)
+        }
+        self.retry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        guard let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] else { return }
+        for candidate in restored {
+            if wantsConnection && candidate.identifier == rememberedID {
+                peripheral = candidate
+                candidate.delegate = self
+                clipData = candidate.services?.first(where: { $0.uuid == service })?
+                    .characteristics?.first(where: { $0.uuid == clipDataID })
+            } else if central.state == .poweredOn {
+                central.cancelPeripheralConnection(candidate)
+            }
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
-        case .poweredOn:
-            guard connecting, peripheral == nil else { return }
-            status = "Looking for your charm…"
-            central.scanForPeripherals(withServices: [service])
-        case .poweredOff: reset(status: "Turn on Bluetooth to connect")
-        case .unauthorized: reset(status: "Allow Bluetooth in Settings")
-        case .unsupported: reset(status: "Bluetooth LE is unavailable")
-        case .resetting: reset(status: "Bluetooth restarted. Try again.")
+        case .poweredOn: findCharm(central)
+        case .poweredOff, .unauthorized, .unsupported, .resetting:
+            retry?.cancel()
+            retry = nil
+            peripheral = nil
+            clearLink()
+            switch central.state {
+            case .poweredOff: status = "Turn on Bluetooth to connect"
+            case .unauthorized: status = "Allow Bluetooth in Settings"
+            case .unsupported: status = "Bluetooth LE is unavailable"
+            default: status = "Bluetooth is restarting…"
+            }
         default: break
         }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard connecting, self.peripheral == nil else { return }
+        guard wantsConnection, self.peripheral == nil,
+              rememberedID == nil || rememberedID == peripheral.identifier else { return }
         central.stopScan()
         self.peripheral = peripheral
-        status = "Connecting…"
         peripheral.delegate = self
-        central.connect(peripheral)
+        requestConnection(peripheral, via: central)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard self.peripheral == peripheral else { return }
-        peripheral.discoverServices([service])
+        guard wantsConnection, self.peripheral == peripheral else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        discoverLink(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard self.peripheral == peripheral else { return }
-        reset(status: "Connection failed. Try again.")
+        clearLink()
+        if rememberedID == nil { self.peripheral = nil }
+        retryConnection(central)
     }
 
-    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
+                        timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
         guard self.peripheral == peripheral else { return }
-        reset(status: "Charm disconnected")
+        clearLink()
+        guard wantsConnection else { return }
+        if isReconnecting {
+            connecting = true
+            status = "Reconnecting to your charm…"
+        } else {
+            if rememberedID == nil { self.peripheral = nil }
+            retryConnection(central)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -135,13 +272,14 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             return
         }
         moodControl = mood
-        peripheral.setNotifyValue(true, for: mood)
-        peripheral.setNotifyValue(true, for: tap)
+        if !mood.isNotifying { peripheral.setNotifyValue(true, for: mood) }
+        if !tap.isNotifying { peripheral.setNotifyValue(true, for: tap) }
         if let info = service.characteristics?.first(where: { $0.uuid == clipInfoID }),
            let data = service.characteristics?.first(where: { $0.uuid == clipDataID }) {
             clipData = data
-            peripheral.setNotifyValue(true, for: info)
+            if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
         }
+        finishLinkIfReady(peripheral, characteristics: service.characteristics)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
@@ -157,9 +295,15 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             failSetup(peripheral)
             return
         }
-        let characteristics = characteristic.service?.characteristics
-        guard let moodControl, moodControl.isNotifying,
+        finishLinkIfReady(peripheral, characteristics: characteristic.service?.characteristics)
+    }
+
+    private func finishLinkIfReady(_ peripheral: CBPeripheral, characteristics: [CBCharacteristic]?) {
+        guard !connected, let moodControl, moodControl.isNotifying,
               characteristics?.contains(where: { $0.uuid == tapID && $0.isNotifying }) == true else { return }
+        rememberedID = peripheral.identifier
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.rememberedKey)
+        discovering = false
         connecting = false
         connected = true
         status = "Charm connected"
@@ -257,66 +401,82 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func failSetup(_ peripheral: CBPeripheral) {
-        central?.cancelPeripheralConnection(peripheral)
-        reset(status: "Couldn’t set up the charm. Try again.")
+        if rememberedID != nil, let central {
+            clearLink()
+            central.cancelPeripheralConnection(peripheral)
+            retryConnection(central)
+        } else {
+            disconnect()
+            status = "Couldn’t set up the charm. Try again."
+        }
     }
+}
+
+final class CharmAppDelegate: NSObject, UIApplicationDelegate {
+    let charm = CharmConnection()
 }
 
 @main
 struct CharmLinkApp: App {
-    @StateObject private var charm = CharmConnection()
-    @State private var previewMood: Mood = .ready
+    @UIApplicationDelegateAdaptor(CharmAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup {
-            ScrollView {
-                VStack(spacing: 28) {
-                    VStack(spacing: 8) {
-                        Text("Charm Link").font(.largeTitle.bold())
-                        Label(charm.status, systemImage: charm.connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    face
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(charm.connected ? "Demo mood" : "Preview mood").font(.headline)
-                        HStack {
-                            ForEach(Mood.allCases) { mood in
-                                Button(mood.title) {
-                                    if charm.connected { charm.setMood(mood) }
-                                    else { previewMood = mood }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .buttonStyle(.bordered)
-                                .tint(mood == currentMood ? mood.color : .secondary)
-                                .accessibilityAddTraits(mood == currentMood ? .isSelected : [])
+        WindowGroup { CharmLinkView(charm: appDelegate.charm) }
+    }
+}
+
+private struct CharmLinkView: View {
+    @ObservedObject var charm: CharmConnection
+    @State private var previewMood: Mood = .ready
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 28) {
+                VStack(spacing: 8) {
+                    Text("Charm Link").font(.largeTitle.bold())
+                    Label(charm.status, systemImage: charm.connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                face
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(charm.connected ? "Demo mood" : "Preview mood").font(.headline)
+                    HStack {
+                        ForEach(Mood.allCases) { mood in
+                            Button(mood.title) {
+                                if charm.connected { charm.setMood(mood) }
+                                else { previewMood = mood }
                             }
+                            .frame(maxWidth: .infinity)
+                            .buttonStyle(.bordered)
+                            .tint(mood == currentMood ? mood.color : .secondary)
+                            .accessibilityAddTraits(mood == currentMood ? .isSelected : [])
                         }
                     }
-                    if let lastTap = charm.lastTap {
-                        Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
-                              systemImage: "hand.tap")
-                            .font(.subheadline)
-                    }
-                    VoiceResultView(voice: charm.voice)
-                    Button {
-                        if charm.connecting || charm.connected { charm.disconnect() }
-                        else { charm.connect() }
-                    } label: {
-                        Text(charm.connected ? "Disconnect" : charm.connecting ? "Cancel connection" : "Connect Stick S3")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(currentMood.color)
-                    .foregroundStyle(.black)
                 }
-                .padding(28)
-                .frame(maxWidth: 440)
-                .frame(maxWidth: .infinity)
+                if let lastTap = charm.lastTap {
+                    Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
+                          systemImage: "hand.tap")
+                        .font(.subheadline)
+                }
+                VoiceResultView(voice: charm.voice)
+                Button {
+                    if charm.connecting || charm.connected { charm.disconnect() }
+                    else { charm.connect() }
+                } label: {
+                    Text(charm.connected ? "Disconnect" : charm.connecting ? "Cancel connection" : "Connect Stick S3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(currentMood.color)
+                .foregroundStyle(.black)
             }
-            .background(Color(red: 0.035, green: 0.06, blue: 0.085).ignoresSafeArea())
-            .preferredColorScheme(.dark)
+            .padding(28)
+            .frame(maxWidth: 440)
+            .frame(maxWidth: .infinity)
         }
+        .background(Color(red: 0.035, green: 0.06, blue: 0.085).ignoresSafeArea())
+        .preferredColorScheme(.dark)
     }
 
     private var currentMood: Mood { charm.selectedMood ?? previewMood }

@@ -4,7 +4,7 @@ A pocket companion inspired by Muse Charm, built with M5Stack Stick S3 firmware 
 
 The Stick shows a blinking, floating face with three demo moods. Tap the front button to cycle moods while the Stick is offline. Connect from Charm Link to change the mood from your phone and see when you press the Stick's button. The phone also previews the moods on its own.
 
-With Charm Link open and connected, hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick shows the Bluetooth transfer percentage while Charm Link receives the recording for on-device transcription. The clip lives in memory and is overwritten by the next recording. The Stick shows its battery percentage in the top-right corner.
+With the phone linked, hold the blue front button until **Listening** appears, speak for up to five seconds, then release. The Stick shows the Bluetooth transfer percentage while Charm Link receives the recording for on-device transcription. The clip lives in memory and is overwritten by the next recording. The Stick shows its battery percentage in the top-right corner.
 
 ## Firmware
 
@@ -33,7 +33,7 @@ xcodegen generate
 open CharmLink.xcodeproj
 ```
 
-In Xcode, select your Apple account's team under **Signing & Capabilities** and select your iPhone as the Run destination. After installing the app, tap **Connect Stick S3** and allow Bluetooth access. Pick each mood and check that the face changes on the Stick. Press the Stick's front button and check that the app shows the press time. Hold the button, say a phrase, and check that its transcript appears in the app. Allow Bluetooth pairing and Speech Recognition if prompted. Disconnect and check that short taps cycle moods again.
+In Xcode, select your Apple account's team under **Signing & Capabilities** and select your iPhone as the Run destination. After installing the app, tap **Connect Stick S3** once and select the charm in Apple’s accessory picker on iOS 18 or later. On iOS 17, allow Bluetooth access. Charm Link remembers the Stick and reconnects automatically unless you tap **Disconnect**. Pick each mood and check that the face changes on the Stick. Press the Stick's front button and check that the app shows the press time. Hold the button, say a phrase, and check that its transcript appears in the app. Allow Bluetooth pairing and Speech Recognition if prompted. Lock the iPhone and check that another recording still appears in Charm Link. Power-cycle the Stick to check that it reconnects without another tap. **Disconnect** pauses automatic reconnect. Short taps then cycle moods on the Stick.
 
 ## ChatGPT dots
 
