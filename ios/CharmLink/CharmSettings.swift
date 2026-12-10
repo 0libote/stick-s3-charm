@@ -68,8 +68,9 @@ struct CharmSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            CharmPage(title: "Settings") {
-                CharmCard(title: "Stick S3") {
+            List {
+                Section("Stick S3") {
+                    LabeledContent("Connection", value: charm.status)
                     if charm.connected || charm.connecting {
                         Button(charm.connected ? "Disconnect" : "Cancel connection", action: charm.disconnect)
                     } else {
@@ -98,8 +99,8 @@ struct CharmSettingsView: View {
                             Text("Firmware 1.2.0 adds display and status light controls.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
-                    } else {
-                        Text(charm.connected ? (charm.deviceInfoStatus ?? "Reading Stick settings…") : "Connect your Stick to change its settings.")
+                    } else if charm.connected {
+                        Text(charm.deviceInfoStatus ?? "Reading Stick settings…")
                             .foregroundStyle(.secondary)
                     }
                     if let status = charm.settingsStatus { Text(status).foregroundStyle(.secondary) }
@@ -108,13 +109,21 @@ struct CharmSettingsView: View {
                     displaySettings(info)
                     lightSettings(info)
                 }
-                CharmCard(title: "Appearance") {
-                    NavigationLink("Avatars") { CharmAvatarView(charm: charm) }
+                Section("Appearance") {
+                    NavigationLink {
+                        CharmAvatarView(charm: charm)
+                    } label: {
+                        Label("Avatars", systemImage: "face.smiling")
+                    }
                 }
-                CharmCard(title: "Private Dot bridge") {
-                    NavigationLink("Bridge pairing and delivery") { CharmDeliverySettings(delivery: delivery) }
+                Section("Private Dot bridge") {
+                    NavigationLink {
+                        CharmDeliverySettings(delivery: delivery)
+                    } label: {
+                        Label("Pairing and delivery", systemImage: "link")
+                    }
                 }
-                CharmCard(title: "Software versions") {
+                Section("Software versions") {
                     versionRow("App", installed: appVersion, latest: latest.app, unavailable: "Unknown")
                     versionRow("Stick firmware", installed: charm.deviceInfo?.version, latest: latest.firmware,
                                unavailable: charm.connected ? "Version unavailable" : "Disconnected")
@@ -125,7 +134,7 @@ struct CharmSettingsView: View {
                     if let updateStatus { Text(updateStatus).foregroundStyle(.secondary) }
                     Link("Installation instructions", destination: URL(string: "https://github.com/0libote/stick-s3-charm#readme")!)
                 }
-                CharmCard(title: "Diagnostics") {
+                Section("Diagnostics") {
                     if let info = charm.deviceInfo {
                         LabeledContent("Recordings since boot", value: String(info.recordings))
                         LabeledContent("Audio errors since boot", value: String(info.audioErrors))
@@ -134,17 +143,13 @@ struct CharmSettingsView: View {
                         Text("No events logged yet.").foregroundStyle(.secondary)
                     } else {
                         NavigationLink("View event log") {
-                            CharmPage(title: "Event log") {
-                                CharmCard {
-                                    Text(diagnostics.report)
-                                        .font(.footnote.monospaced())
-                                        .textSelection(.enabled)
-                                }
+                            List {
+                                Text(diagnostics.report)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
                             }
+                            .navigationTitle("Event log")
                             .navigationBarTitleDisplayMode(.inline)
-                            .toolbar(.visible, for: .navigationBar)
-                            .toolbarBackground(CharmPalette.background, for: .navigationBar)
-                            .toolbarBackground(.visible, for: .navigationBar)
                         }
                         ShareLink(item: diagnosticReport) { Label("Share diagnostics", systemImage: "square.and.arrow.up") }
                         Button("Clear event log", role: .destructive) { diagnostics.clear() }
@@ -153,7 +158,8 @@ struct CharmSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
             .task(id: delivery.deviceID) { await refreshBridge() }
         }
     }
@@ -167,7 +173,7 @@ struct CharmSettingsView: View {
     }
 
     private func displaySettings(_ info: CharmDeviceInfo) -> some View {
-        CharmCard(title: "Display") {
+        Section("Display") {
             Picker("Brightness", selection: setting(info, \.brightness)) {
                 Text("Low").tag(UInt8(32))
                 Text("Medium").tag(UInt8(65))
@@ -189,7 +195,7 @@ struct CharmSettingsView: View {
     }
 
     private func lightSettings(_ info: CharmDeviceInfo) -> some View {
-        CharmCard(title: "Green status light") {
+        Section("Green status light") {
             Text("Turn on when any selected condition is true. Leave all off to keep it dark during normal use.")
                 .font(.subheadline).foregroundStyle(.secondary)
             ForEach(StickSettings.LightCondition.allCases) { condition in

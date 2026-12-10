@@ -613,61 +613,61 @@ struct CharmLinkApp: App {
                 CharmSettingsView(charm: charm, delivery: charm.voice.delivery, diagnostics: charm.diagnostics)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }
-            .tint(CharmPalette.accent)
-            .preferredColorScheme(.dark)
+
         }
     }
 }
+
 
 private struct CharmLinkView: View {
     @ObservedObject var charm: CharmConnection
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        CharmPage(title: "Charm Link") {
-            CharmCard {
-                VStack(spacing: 12) {
-                    face
-                    Label(charm.status, systemImage: charm.connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Stick S3")
+                                .font(.body.weight(.semibold))
+                            Text(charm.status)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+
                     if charm.connected, let percent = charm.deviceInfo?.batteryPercent {
-                        Label("Stick battery \(percent)%", systemImage: "battery.\(min(100, ((percent + 12) / 25) * 25))percent")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(percent <= 20 ? Color.orange : CharmPalette.accent)
+                        LabeledContent("Battery", value: "\(percent)%")
                     }
                     if let lastTap = charm.lastTap {
-                        Label("Charm pressed at \(lastTap.formatted(date: .omitted, time: .standard))",
-                              systemImage: "hand.tap")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        LabeledContent("Last press", value: lastTap.formatted(date: .omitted, time: .standard))
                     }
                     if !charm.connected && !charm.connecting {
-                        Button(action: charm.connect) {
-                            Text("Connect Stick S3").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(CharmPalette.background)
+                        Button("Connect Stick S3", action: charm.connect)
                     }
                 }
-                .frame(maxWidth: .infinity)
+                Section("Transcript") {
+                    VoiceResultView(voice: charm.voice, instruction: charm.connected ?
+                        (charm.deviceInfo?.talkMode ?? .pushToTalk).instruction :
+                        "Connect your Stick to record and transcribe on this iPhone.")
+                    CharmDeliveryStatus(delivery: charm.voice.delivery)
+                }
             }
-            CharmCard(title: "Transcript") {
-                VoiceResultView(voice: charm.voice, instruction: charm.connected ?
-                    (charm.deviceInfo?.talkMode ?? .pushToTalk).instruction :
-                    "Connect your Stick to record and transcribe on this iPhone.")
-                CharmDeliveryStatus(delivery: charm.voice.delivery)
-            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Charm Link")
         }
         .onChange(of: scenePhase, initial: true) {
             if scenePhase == .active { charm.voice.delivery.resume() }
         }
-    }
-
-    private var face: some View {
-        AvatarArt(avatar: charm.selectedAvatar)
-            .frame(width: 151, height: 151)
-            .frame(height: 210)
-            .accessibilityHidden(true)
     }
 }

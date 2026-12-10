@@ -330,8 +330,8 @@ struct CharmDeliverySettings: View {
     @State private var code = ""
 
     var body: some View {
-        CharmPage(title: "Private Dot bridge") {
-            CharmCard {
+        Form {
+            Section(delivery.deviceID == nil ? "Pair this iPhone" : "Transcript delivery") {
                 if let id = delivery.deviceID {
                     Toggle("Send new transcripts automatically", isOn: Binding(
                         get: { delivery.enabled },
@@ -357,12 +357,9 @@ struct CharmDeliverySettings: View {
                 }
                 if let status = delivery.status { Text(status).foregroundStyle(.secondary) }
             }
-            .textFieldStyle(.roundedBorder)
         }
+        .navigationTitle("Private Dot bridge")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(CharmPalette.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 

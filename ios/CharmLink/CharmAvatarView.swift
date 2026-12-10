@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 extension CharmAvatar.Tint {
     var displayColor: Color {
         switch self {
-        case .ice: CharmPalette.accent
+        case .ice: Color(red: 0.64, green: 0.86, blue: 1)
         case .mint: Color(red: 0.48, green: 1, blue: 0.71)
         case .amber: Color(red: 1, green: 0.68, blue: 0.45)
         case .lavender: Color(red: 0.82, green: 0.74, blue: 1)
@@ -14,6 +14,7 @@ extension CharmAvatar.Tint {
 
 struct AvatarArt: View {
     let avatar: CharmAvatar?
+    var blinking = false
 
     var body: some View {
         if let avatar {
@@ -28,18 +29,19 @@ struct AvatarArt: View {
             }
             .aspectRatio(1, contentMode: .fit)
         } else {
-            Circle().fill(CharmPalette.accent)
+            Circle().fill(CharmAvatar.Tint.ice.displayColor)
                 .overlay {
                     GeometryReader { proxy in
                         let unit = proxy.size.width / 16
                         VStack(spacing: unit) {
                             HStack(spacing: unit * 3) {
-                                Capsule().frame(width: unit, height: unit * 1.6)
-                                Capsule().frame(width: unit, height: unit * 1.6)
+                                Capsule().frame(width: unit, height: unit * (blinking ? 0.3 : 1.6))
+                                Capsule().frame(width: unit, height: unit * (blinking ? 0.3 : 1.6))
                             }
+                            .frame(height: unit * 1.6)
                             Image(systemName: "chevron.down").font(.system(size: unit * 1.2, weight: .bold))
                         }
-                        .foregroundStyle(CharmPalette.background)
+                        .foregroundStyle(.black)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
@@ -76,12 +78,31 @@ struct CharmAvatarView: View {
     @State private var error: String?
     @State private var seed: CharmAvatar?
     @State private var confirmingDelete = false
+    @State private var animationStart: Date?
 
     private let columns = [GridItem(.adaptive(minimum: 82), spacing: 12)]
 
     var body: some View {
-        CharmPage(title: "Avatars") {
-            CharmCard {
+        List {
+            Section("Preview") {
+                TimelineView(.animation(minimumInterval: 0.066, paused: animationStart == nil)) { context in
+                    let elapsed = animationStart.map { max(0, context.date.timeIntervalSince($0)) } ?? 0
+                    let blinking = animationStart != nil && elapsed.truncatingRemainder(dividingBy: 3.2) >= 3.07
+                    AvatarArt(avatar: charm.selectedAvatar, blinking: blinking)
+                        .frame(width: 84, height: 84)
+                        .offset(y: sin(elapsed / 0.4) * 4)
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                        .background(.black, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                }
+                Button {
+                    animationStart = animationStart == nil ? .now : nil
+                } label: {
+                    Label(animationStart == nil ? "Play animation" : "Stop animation",
+                          systemImage: animationStart == nil ? "play.fill" : "stop.fill")
+                }
+            }
+            Section("Choose an avatar") {
                 LazyVGrid(columns: columns, spacing: 12) {
                     option(nil)
                     ForEach(Array(charm.avatarLibrary.enumerated()), id: \.offset) { _, avatar in
@@ -101,7 +122,7 @@ struct CharmAvatarView: View {
                     Button("Retry syncing", action: charm.retryAvatar)
                 }
             }
-            CharmCard(title: "Custom avatars") {
+            Section("Custom avatars") {
                 Button("Draw an avatar", systemImage: "pencil") {
                     seed = nil
                     editing = true
@@ -127,10 +148,10 @@ struct CharmAvatarView: View {
                 if let error { Text(error).font(.subheadline).foregroundStyle(.orange) }
             }
         }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Avatars")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(CharmPalette.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .onDisappear { animationStart = nil }
         .sheet(isPresented: $editing) {
             AvatarEditor(seed: seed) { charm.addAvatar($0) }
         }
@@ -162,7 +183,9 @@ struct CharmAvatarView: View {
         return Button { charm.selectAvatar(avatar) } label: {
             VStack(spacing: 8) {
                 AvatarArt(avatar: avatar)
+                    .frame(width: 44, height: 44)
                     .frame(width: 56, height: 56)
+                    .background(.black, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
                 Text(avatar?.name ?? "Classic")
                     .font(.caption.weight(.medium))
@@ -171,7 +194,7 @@ struct CharmAvatarView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 90)
             .padding(6)
-            .background(selected ? CharmPalette.accent.opacity(0.14) : CharmPalette.background,
+            .background(selected ? Color.accentColor.opacity(0.14) : .clear,
                         in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
@@ -203,8 +226,8 @@ private struct AvatarEditor: View {
 
     var body: some View {
         NavigationStack {
-            CharmPage(title: "Draw an avatar") {
-                CharmCard {
+            Form {
+                Section {
                     TextField("Avatar name", text: $name).textFieldStyle(.roundedBorder)
                     Picker("Color", selection: $color) {
                         ForEach(CharmAvatar.Tint.allCases) { Text($0.rawValue.capitalized).tag($0) }
@@ -216,7 +239,7 @@ private struct AvatarEditor: View {
                                     let index = row * 12 + column
                                     Button { pixels[index].toggle() } label: {
                                         Rectangle()
-                                            .fill(pixels[index] ? color.displayColor : CharmPalette.background)
+                                            .fill(pixels[index] ? color.displayColor : Color.black)
                                             .aspectRatio(1, contentMode: .fit)
                                     }
                                     .buttonStyle(.plain)
@@ -231,6 +254,8 @@ private struct AvatarEditor: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .navigationTitle("Draw an avatar")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -242,6 +267,5 @@ private struct AvatarEditor: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 }
