@@ -21,7 +21,18 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     @Published private(set) var deviceInfo: CharmDeviceInfo?
     @Published private(set) var settingsStatus: String?
     @Published private(set) var deviceInfoStatus: String?
-    var applyingSettings: Bool { expectedSettings != nil }
+    var applyingSettings: Bool { expectedSettings != nil || pendingAvatarChecksum != nil }
+    private static let customAvatarKey = "CharmCustomAvatars"
+    private static let selectedAvatarKey = "CharmSelectedAvatar"
+    private let builtInAvatars = Bundle.main.resourceURL.map { CharmAvatar.library($0.appendingPathComponent("avatars")) } ?? []
+    @Published private(set) var customAvatars: [CharmAvatar] = []
+    @Published private(set) var selectedAvatar: CharmAvatar?
+    @Published private(set) var avatarStatus: String?
+    @Published private(set) var avatarNeedsRetry = false
+    private var pendingAvatarChecksum: UInt16?
+    private var avatarTimeout: DispatchWorkItem?
+    var avatarLibrary: [CharmAvatar] { builtInAvatars + customAvatars }
+
     private let chunkBytes = 480
     private var clipData: CBCharacteristic?
     private var transfer: VoiceTransfer?
@@ -48,6 +59,12 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         self.diagnostics = diagnostics
         voice = CharmVoice(diagnostics: diagnostics)
         super.init()
+        if let bytes = UserDefaults.standard.data(forKey: Self.customAvatarKey) {
+            customAvatars = ((try? JSONDecoder().decode([CharmAvatar].self, from: bytes)) ?? []).filter(\.isValid)
+        }
+        if let bytes = UserDefaults.standard.data(forKey: Self.selectedAvatarKey) {
+            selectedAvatar = try? CharmAvatar.read(bytes)
+        }
         rememberedID = UserDefaults.standard.string(forKey: Self.rememberedKey)
             .flatMap(UUID.init(uuidString:))
         if #available(iOS 18.0, *) {
@@ -110,9 +127,65 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         status = "Disconnected"
     }
 
+    func selectAvatar(_ avatar: CharmAvatar?) {
+        selectedAvatar = avatar
+        if let avatar {
+            UserDefaults.standard.set(try? JSONEncoder().encode(avatar), forKey: Self.selectedAvatarKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.selectedAvatarKey)
+        }
+        retryAvatar()
+    }
+
+    func addAvatar(_ avatar: CharmAvatar) {
+        guard avatar.isValid else { return }
+        if !avatarLibrary.contains(avatar) {
+            customAvatars.append(avatar)
+            UserDefaults.standard.set(try? JSONEncoder().encode(customAvatars), forKey: Self.customAvatarKey)
+        }
+        selectAvatar(avatar)
+    }
+
+    func deleteSelectedAvatar() {
+        guard let selectedAvatar, customAvatars.contains(selectedAvatar) else { return }
+        customAvatars.removeAll { $0 == selectedAvatar }
+        UserDefaults.standard.set(try? JSONEncoder().encode(customAvatars), forKey: Self.customAvatarKey)
+        selectAvatar(nil)
+    }
+
+    func retryAvatar() {
+        avatarNeedsRetry = false
+        if pendingAvatarChecksum == nil { avatarStatus = nil }
+        syncAvatarIfNeeded()
+    }
+
+    private func syncAvatarIfNeeded() {
+        guard connected, let peripheral, let settingsControl, let current = deviceInfo?.avatarChecksum,
+              pendingAvatarChecksum == nil, expectedSettings == nil, !avatarNeedsRetry else { return }
+        let packet = selectedAvatar?.packet ?? CharmAvatar.classicPacket
+        let checksum = CharmAvatar.checksum(packet)
+        guard current != checksum else { return }
+        pendingAvatarChecksum = checksum
+        avatarStatus = "Syncing to Stick…"
+        peripheral.writeValue(packet, for: settingsControl, type: .withResponse)
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finishAvatar("Stick hasn’t confirmed the avatar. Finish recording or reconnect, then retry.")
+        }
+        avatarTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
+    }
+
+    private func finishAvatar(_ error: String?) {
+        avatarTimeout?.cancel()
+        avatarTimeout = nil
+        pendingAvatarChecksum = nil
+        avatarNeedsRetry = error != nil
+        avatarStatus = error ?? "Avatar saved on Stick."
+    }
+
     func setDeviceSettings(_ settings: StickSettings) {
         guard let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
-              deviceInfo.settings != settings else { return }
+              deviceInfo.settings != settings, pendingAvatarChecksum == nil else { return }
         expectedSettings = settings
         settingsStatus = "Applying on Stick…"
         let command = deviceInfo.supportsCustomSettings ? settings.command(includePowerOff: deviceInfo.supportsPowerOff) :
@@ -120,6 +193,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         peripheral.writeValue(command, for: settingsControl, type: .withResponse)
         let timeout = DispatchWorkItem { [weak self] in
             self?.finishSettings("Stick hasn’t confirmed the change. Finish recording or reconnect and check again.")
+            self?.syncAvatarIfNeeded()
         }
         settingsTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
@@ -134,6 +208,11 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func clearLink() {
+        avatarTimeout?.cancel()
+        avatarTimeout = nil
+        pendingAvatarChecksum = nil
+        avatarStatus = nil
+        avatarNeedsRetry = false
         if connected { diagnostics.record(.disconnected) }
         settingsTimeout?.cancel()
         settingsTimeout = nil
@@ -347,6 +426,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         connected = true
         diagnostics.record(.connected)
         status = "Charm connected"
+        syncAvatarIfNeeded()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -369,6 +449,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             if let expectedSettings, info.settings == expectedSettings {
                 finishSettings(nil)
             }
+            if let pendingAvatarChecksum, info.avatarChecksum == pendingAvatarChecksum {
+                finishAvatar(nil)
+            }
+            syncAvatarIfNeeded()
             return
         }
         if characteristic.uuid == clipInfoID || characteristic.uuid == clipDataID {
@@ -388,7 +472,14 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
         if characteristic.uuid == settingsID || characteristic.uuid == compatibilitySettingsID {
-            if error != nil { finishSettings("Couldn’t apply Stick settings. Check Bluetooth pairing and try again.") }
+            if error != nil {
+                if pendingAvatarChecksum != nil {
+                    finishAvatar("Couldn’t send the avatar. Check Bluetooth pairing and retry.")
+                } else if expectedSettings != nil {
+                    finishSettings("Couldn’t apply Stick settings. Check Bluetooth pairing and try again.")
+                    syncAvatarIfNeeded()
+                }
+            }
         } else if characteristic.uuid == clipDataID {
             guard transfer != nil else { return }
             if error == nil { peripheral.readValue(for: characteristic) }
@@ -574,21 +665,9 @@ private struct CharmLinkView: View {
     }
 
     private var face: some View {
-        ZStack {
-            Circle().strokeBorder(CharmPalette.accent.opacity(0.5))
-                .frame(width: 181, height: 181)
-            Circle().fill(CharmPalette.accent)
-                .frame(width: 151, height: 151)
-            VStack(spacing: 14) {
-                HStack(spacing: 29) {
-                    Capsule().frame(width: 8, height: 16)
-                    Capsule().frame(width: 8, height: 16)
-                }
-                Image(systemName: "chevron.down").font(.caption.bold())
-            }
-            .foregroundStyle(CharmPalette.background)
-        }
-        .frame(height: 210)
-        .accessibilityHidden(true)
+        AvatarArt(avatar: charm.selectedAvatar)
+            .frame(width: 151, height: 151)
+            .frame(height: 210)
+            .accessibilityHidden(true)
     }
 }

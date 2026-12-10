@@ -8,6 +8,7 @@
 #include <mutex>
 #include "device_settings.h"
 #include "battery_estimate.h"
+#include "avatar.h"
 #include <Preferences.h>
 
 namespace {
@@ -18,7 +19,7 @@ constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
-constexpr uint8_t firmwareVersion[] = {1, 2, 4};
+constexpr uint8_t firmwareVersion[] = {1, 3, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -31,6 +32,9 @@ bool buttonAvailable = false;
 uint32_t recordings = 0;
 uint32_t audioErrors = 0;
 Preferences preferences;
+charm::Avatar avatar{charm::avatarCommand, 0};
+charm::Avatar pendingAvatar{};
+std::mutex avatarMutex;
 BLECharacteristic *compatibilitySettings;
 BLECharacteristic *deviceInfoCharacteristic;
 constexpr size_t bleChunkBytes = 480;
@@ -109,6 +113,15 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
         if (characteristic == compatibilitySettings) {
             characteristic->setValue(deviceInfoCharacteristic->getValue());
         }
+        if (bytes.size() == pendingAvatar.size()) {
+            charm::Avatar candidate{};
+            memcpy(candidate.data(), bytes.data(), candidate.size());
+            if (charm::validAvatar(candidate)) {
+                std::lock_guard<std::mutex> lock(avatarMutex);
+                pendingAvatar = candidate;
+            }
+            return;
+        }
         if (bytes.size() == 2 && static_cast<uint8_t>(bytes[0]) <= Both &&
             static_cast<uint8_t>(bytes[1]) <= 1) {
             pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff;
@@ -135,7 +148,10 @@ void publishDeviceInfo() {
     uint8_t info[] = {firmwareVersion[0], firmwareVersion[1], firmwareVersion[2],
         deviceSettings.talkMode, uint8_t(deviceSettings.timeout != 0), 0, 0, 0, 0, 0, 0, 0, 0,
         deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
-        static_cast<uint8_t>(batteryPercent < 0 ? UINT8_MAX : batteryPercent), deviceSettings.powerOffTimeout};
+        static_cast<uint8_t>(batteryPercent < 0 ? UINT8_MAX : batteryPercent), deviceSettings.powerOffTimeout, 0, 0};
+    const uint16_t fingerprint = charm::avatarChecksum(avatar);
+    info[18] = static_cast<uint8_t>(fingerprint);
+    info[19] = static_cast<uint8_t>(fingerprint >> 8);
     memcpy(info + 5, &recordings, sizeof(recordings));
     memcpy(info + 9, &audioErrors, sizeof(audioErrors));
     deviceInfoCharacteristic->setValue(info, sizeof(info));
@@ -191,11 +207,12 @@ void updateUsb(uint32_t now) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
-                rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout);
+                rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout,
+                static_cast<unsigned>(charm::avatarChecksum(avatar)));
         } else if (command == 'C') {
             if (!clipReadyForUsb) {
                 Serial.println("CHARM WAIT");
@@ -380,13 +397,24 @@ void drawFace(uint32_t now) {
     const bool animate = deviceSettings.flags & charm::animation;
     const int y = 103 + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
     const uint16_t color = readyColor;
-    frame.drawCircle(67, y, 45, color);
-    frame.fillCircle(67, y, 38, color);
-    const int eyeHeight = animate && now % 3200 < 130 ? 1 : 5;
-    frame.fillEllipse(54, y - 4, 3, eyeHeight, background);
-    frame.fillEllipse(80, y - 4, 3, eyeHeight, background);
-    frame.drawLine(61, y + 10, 67, y + 13, background);
-    frame.drawLine(67, y + 13, 73, y + 10, background);
+    if (charm::classicAvatar(avatar)) {
+        frame.drawCircle(67, y, 45, color);
+        frame.fillCircle(67, y, 38, color);
+        const int eyeHeight = animate && now % 3200 < 130 ? 1 : 5;
+        frame.fillEllipse(54, y - 4, 3, eyeHeight, background);
+        frame.fillEllipse(80, y - 4, 3, eyeHeight, background);
+        frame.drawLine(61, y + 10, 67, y + 13, background);
+        frame.drawLine(67, y + 13, 73, y + 10, background);
+    } else {
+        constexpr uint16_t palette[] = {readyColor, 0x7FF6, 0xFD6E, 0xD5FF};
+        constexpr int pixel = 7;
+        for (unsigned i = 0; i < 144; ++i) {
+            if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
+                frame.fillRect(25 + int(i % 12) * pixel, y - 42 + int(i / 12) * pixel,
+                               pixel, pixel, palette[avatar[1]]);
+            }
+        }
+    }
 
     frame.setTextColor(color);
     frame.setTextSize(2);
@@ -446,6 +474,11 @@ void setup() {
         usbMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
     if (preferences.begin("charm", false)) {
+        charm::Avatar savedAvatar{};
+        if (preferences.isKey("avatar") && preferences.getBytes("avatar", savedAvatar.data(), savedAvatar.size()) == savedAvatar.size()
+            && charm::validAvatar(savedAvatar)) {
+            avatar = savedAvatar;
+        }
         const auto legacy = charm::DeviceSettings::fromLegacy(
             min(static_cast<uint8_t>(Both), preferences.getUChar("talk", PushToTalk)),
             preferences.getBool("save", true));
@@ -506,6 +539,19 @@ void loop() {
         || M5.BtnB.isPressed() || M5.BtnB.wasReleased();
     bool settingsChanged = false;
     if (audioState == AudioState::Idle && !buttonActivity) {
+        charm::Avatar nextAvatar{};
+        {
+            std::lock_guard<std::mutex> lock(avatarMutex);
+            nextAvatar.swap(pendingAvatar);
+        }
+        if (nextAvatar[0] == charm::avatarCommand) {
+            if (nextAvatar != avatar &&
+                preferences.putBytes("avatar", nextAvatar.data(), nextAvatar.size()) == nextAvatar.size()) {
+                avatar = nextAvatar;
+                settingsChanged = true;
+            }
+            publishDeviceInfo();
+        }
         const uint32_t settings = pendingSettings.exchange(noSettings);
         if (settings != noSettings) {
             auto next = charm::DeviceSettings::decode(settings & ~preservePowerOff);

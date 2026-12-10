@@ -108,13 +108,14 @@ struct CharmDeviceInfo {
     let recordings: UInt32
     let audioErrors: UInt32
     let batteryPercent: Int?
+    let avatarChecksum: UInt16?
 
     init?(_ data: Data) {
         let bytes = Array(data)
-        guard [13, 16, 17, 18].contains(bytes.count),
+        guard [13, 16, 17, 18, 20].contains(bytes.count),
               let mode = TalkMode(rawValue: bytes[3]), bytes[4] <= 1 else { return nil }
         supportsCustomSettings = bytes.count >= 16
-        supportsPowerOff = bytes.count == 18
+        supportsPowerOff = bytes.count >= 18
         if supportsCustomSettings {
             guard bytes[13] >= 16, let timeout = StickSettings.ScreenTimeout(rawValue: bytes[14]),
                   bytes[15] & 0xe0 == 0 else { return nil }
@@ -126,6 +127,7 @@ struct CharmDeviceInfo {
             settings = .legacy(mode: mode, saving: bytes[4] == 1)
         }
         batteryPercent = bytes.count >= 17 && bytes[16] <= 100 ? Int(bytes[16]) : nil
+        avatarChecksum = bytes.count == 20 ? UInt16(bytes[18]) | (UInt16(bytes[19]) << 8) : nil
         version = Version(components: bytes.prefix(3).map(Int.init))
         recordings = bytes[5..<9].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
         audioErrors = bytes[9..<13].reversed().reduce(0) { ($0 << 8) | UInt32($1) }

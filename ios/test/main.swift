@@ -30,3 +30,17 @@ precondition(powerReport.supportsPowerOff && powerReport.batteryPercent == 62)
 precondition(powerReport.settings.powerOffTimeout == .minutes15)
 precondition(powerReport.settings.command(includePowerOff: true) == Data([1, 180, 4, 2, 3]))
 precondition(CharmDeviceInfo(Data(batteryReport + [62, 6])) == nil)
+
+
+let avatars = CharmAvatar.library(URL(fileURLWithPath: "avatars", isDirectory: true))
+precondition(Set(avatars.map(\.name)).isSuperset(of: ["Sprout", "Orbit", "Ember"]))
+let sprout = avatars.first(where: { $0.name == "Sprout" })!
+precondition(sprout.packet.count == 20 && sprout.packet.prefix(2) == Data([0xa1, 1]))
+precondition(CharmAvatar.checksum(sprout.packet) == 0xd4fa)
+let roundTrip = try CharmAvatar.read(JSONEncoder().encode(sprout))
+precondition(roundTrip == sprout)
+var invalidAvatar = sprout
+invalidAvatar.pixels[0] = "????????????"
+precondition((try? CharmAvatar.read(JSONEncoder().encode(invalidAvatar))) == nil)
+let avatarInfo = CharmDeviceInfo(Data(batteryReport + [62, 3, 0xfa, 0xd4]))!
+precondition(avatarInfo.supportsPowerOff && avatarInfo.batteryPercent == 62 && avatarInfo.avatarChecksum == 0xd4fa)

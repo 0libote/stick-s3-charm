@@ -62,9 +62,15 @@ To check the settings logic on a Mac from the repository root:
 ```sh
 clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/device_settings.cpp -o /tmp/charm-settings-fw-test
 /tmp/charm-settings-fw-test
-swiftc ios/CharmLink/StickSettings.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
+swiftc ios/CharmLink/StickSettings.swift ios/CharmLink/CharmAvatar.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
 /tmp/charm-settings-ios-test
 ```
+
+## Avatars
+
+Open **Settings → Avatars** to choose Classic, Ember, Orbit, or Sprout. You can draw a new face or copy an existing face as a template. Saved faces preview on the phone and sync when the Stick connects. Firmware 1.3.0 or later saves the selected face on the device.
+
+Use **Import avatar JSON** to open a face from Files. To contribute a face to the repo, export it from the app or copy [Sprout](avatars/sprout.json) as a starting point. Put the finished file in [avatars](avatars/) with a unique filename. The iOS build loads that folder automatically. Use a name of up to 40 characters, one of `ice`, `mint`, `amber`, or `lavender`, and twelve rows of twelve characters. A `#` fills a pixel and a `.` leaves it empty. The format version is `1`.
 
 ## Optional assistant handoff
 
