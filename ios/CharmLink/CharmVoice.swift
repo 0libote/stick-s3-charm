@@ -42,10 +42,12 @@ final class CharmVoice: ObservableObject {
 
     @Published var status: String?
     @Published private(set) var transcript: String?
+    let history: CharmHistory
     private let diagnostics: CharmDiagnostics
     @MainActor lazy var delivery = CharmDelivery(diagnostics: diagnostics)
 
-    init(diagnostics: CharmDiagnostics, canDeliver: Bool = true) {
+    init(diagnostics: CharmDiagnostics, canDeliver: Bool = true, history: CharmHistory = CharmHistory()) {
+        self.history = history
         self.diagnostics = diagnostics
         self.canDeliver = canDeliver
     }
@@ -97,7 +99,7 @@ final class CharmVoice: ObservableObject {
             deliverRecording = false
             if testArmed, let voz {
                 disarmTest()
-                let comparison = CharmVoice(diagnostics: diagnostics, canDeliver: false)
+                let comparison = CharmVoice(diagnostics: diagnostics, canDeliver: false, history: history)
                 comparison.voz = voz
                 comparison.vozEnabled = true
                 self.comparison = comparison
@@ -225,7 +227,7 @@ final class CharmVoice: ObservableObject {
 
     private func failLive(_ message: String) {
         diagnostics.record(.transcriptionFailed)
-        transcript = recognizedLive.isEmpty ? nil : recognizedLive
+        if let transcript { history.append(transcript, engine: liveEngine, isPartial: true) }
         interruptLive()
         status = message
     }
@@ -277,6 +279,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func finishLive(_ text: String) {
+        history.append(text, engine: liveEngine)
         interruptLive()
         transcript = text.isEmpty ? nil : text
         status = text.isEmpty ? "No speech recognized · \(liveEngine)" : "Voice transcript · \(liveEngine)"
@@ -542,6 +545,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func completeClip(_ text: String, engine: String) {
+        history.append(text, engine: engine)
         let recognized = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         transcript = recognized ? text : nil
         status = recognized ? "Voice transcript · \(engine)" : "No speech recognized · \(engine)"

@@ -384,6 +384,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
            let data = service.characteristics?.first(where: { $0.uuid == clipDataID }) {
             clipData = data
             if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
+            if data.properties.contains(.notify), !data.isNotifying {
+                peripheral.setNotifyValue(true, for: data)
+            }
         }
         dedicatedSettingsControl = service.characteristics?.first(where: { $0.uuid == settingsID })
         let infoChannels = (service.characteristics ?? []).filter {
@@ -567,7 +570,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             requestWidebandIfReady()
             return
         }
-        if remaining > 0 {
+        if remaining > 0, !characteristic.isNotifying {
             transfer.pendingBytes = min(chunkBytes, remaining)
             var command = Data()
             command.appendLittleEndian(transfer.generation)
@@ -583,17 +586,40 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func receiveChunk(_ data: Data) {
-        guard let clipData, let transfer, transfer.pendingBytes > 0 else { return }
-        guard data.count == transfer.pendingBytes else {
-            failTransfer("Recording changed or the audio transfer was incomplete.")
+        guard let clipData, let transfer else { return }
+        let chunk: Data
+        if transfer.pendingBytes > 0 {
+            guard data.count == transfer.pendingBytes else {
+                failTransfer("Recording changed or the audio transfer was incomplete.")
+                return
+            }
+            chunk = data
+            transfer.pendingBytes = 0
+        } else if clipData.isNotifying, data.count > 8 {
+            let generation = data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self)) }
+            let offset = Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) })
+            guard generation == transfer.generation else { return }
+            if offset < transfer.offset { return }
+            if offset > transfer.offset {
+                let remaining = transfer.length - transfer.offset
+                if remaining > 0 {
+                    transfer.pendingBytes = min(chunkBytes, remaining)
+                    var command = Data()
+                    command.appendLittleEndian(transfer.generation)
+                    command.appendLittleEndian(UInt32(transfer.offset))
+                    peripheral?.writeValue(command, for: clipData, type: .withResponse)
+                }
+                return
+            }
+            chunk = Data(data.dropFirst(8))
+        } else {
             return
         }
-        transfer.offset += data.count
-        transfer.pendingBytes = 0
+        transfer.offset += chunk.count
         if transfer.live {
-            voice.appendLive(data)
+            voice.appendLive(chunk)
         } else {
-            transfer.audio.append(data)
+            transfer.audio.append(chunk)
             let percentage = transfer.offset * 100 / transfer.length
             if percentage - transfer.displayedPercentage >= 5 {
                 transfer.displayedPercentage = percentage
@@ -639,6 +665,8 @@ struct CharmLinkApp: App {
             TabView {
                 CharmLinkView(charm: charm)
                     .tabItem { Label("Charm", systemImage: "waveform") }
+                CharmHistoryView(history: charm.voice.history)
+                    .tabItem { Label("History", systemImage: "clock") }
                 CharmSettingsView(charm: charm, voice: charm.voice, delivery: charm.voice.delivery, diagnostics: charm.diagnostics)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
             }

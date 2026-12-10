@@ -50,6 +50,8 @@ std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
 BLECharacteristic *tapCharacteristic;
 BLECharacteristic *clipInfoCharacteristic;
+BLECharacteristic *clipDataCharacteristic;
+BLE2902 *clipDataDescriptor;
 M5Canvas frame(&M5.Display);
 uint8_t tapCount = 0;
 uint32_t tappedAt = 0;
@@ -97,6 +99,7 @@ uint32_t streamState = 0; // 0 recording, 1 complete, 2 interrupted
 uint32_t requestedGeneration = 0;
 uint32_t requestedOffset = 0;
 size_t bleBytesServed = 0;
+uint32_t bleBytesNotified = 0;
 uint32_t clipActivityAt = 0;
 
 class ConnectionCallbacks : public BLEServerCallbacks {
@@ -304,6 +307,7 @@ void updateAudio(uint32_t now) {
             if (++clipGeneration == 0) ++clipGeneration;
             publishedClipBytes = 0;
             bleBytesServed = 0;
+            bleBytesNotified = 0;
             clipActivityAt = now;
             streamState = 0;
             widebandRecording = widebandRequested;
@@ -512,7 +516,7 @@ void setup() {
     frame.createSprite(M5.Display.width(), M5.Display.height());
 
     BLEDevice::init("Charm");
-    BLEDevice::setMTU(247);
+    BLEDevice::setMTU(512);
     BLESecurity audioSecurity;
     audioSecurity.setAuthenticationMode(ESP_LE_AUTH_BOND);
     audioSecurity.setCapability(ESP_IO_CAP_NONE);
@@ -531,10 +535,13 @@ void setup() {
     tapCharacteristic->addDescriptor(new BLE2902());
     clipInfoCharacteristic = service->createCharacteristic(clipInfoId, BLECharacteristic::PROPERTY_NOTIFY);
     clipInfoCharacteristic->addDescriptor(new BLE2902());
-    auto *clipData = service->createCharacteristic(
-        clipDataId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
-    clipData->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
-    clipData->setCallbacks(&clipCallbacks);
+    clipDataCharacteristic = service->createCharacteristic(
+        clipDataId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
+            BLECharacteristic::PROPERTY_NOTIFY);
+    clipDataCharacteristic->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
+    clipDataCharacteristic->setCallbacks(&clipCallbacks);
+    clipDataDescriptor = new BLE2902();
+    clipDataCharacteristic->addDescriptor(clipDataDescriptor);
     auto *settingsCharacteristic = service->createCharacteristic(settingsId, BLECharacteristic::PROPERTY_WRITE);
     settingsCharacteristic->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
     settingsCharacteristic->setCallbacks(&settingsCallbacks);
@@ -550,12 +557,41 @@ void setup() {
     advertising->start();
 }
 
+void pumpClipNotifications(uint32_t now) {
+    if (!linked || !clipDataCharacteristic || !clipDataDescriptor || !clipDataDescriptor->getNotifications()) return;
+    uint8_t packet[8 + bleChunkBytes];
+    for (int burst = 0; burst < 4; ++burst) {
+        size_t length = 0;
+        {
+            std::lock_guard<std::mutex> lock(clipMutex);
+            if (!clipGeneration || streamState == 2 || bleBytesNotified >= publishedClipBytes ||
+                publishedClipBytes - bleBytesNotified > ringBytes) {
+                return;
+            }
+            const size_t available = publishedClipBytes - bleBytesNotified;
+            if (streamState == 0 && available < bleChunkBytes) return;
+            length = min(bleChunkBytes, available);
+            memcpy(packet, &clipGeneration, sizeof(uint32_t));
+            memcpy(packet + sizeof(uint32_t), &bleBytesNotified, sizeof(uint32_t));
+            for (size_t i = 0; i < length; ++i) {
+                packet[8 + i] = audioRing[(bleBytesNotified + i) % ringBytes];
+            }
+            bleBytesNotified += length;
+            bleBytesServed = max(bleBytesServed, static_cast<size_t>(bleBytesNotified));
+            clipActivityAt = now;
+        }
+        clipDataCharacteristic->setValue(packet, 8 + length);
+        clipDataCharacteristic->notify();
+    }
+}
+
 void loop() {
     M5.update();
     if (restartAdvertising.exchange(false)) BLEDevice::startAdvertising();
 
     const uint32_t now = millis();
     updateAudio(now);
+    pumpClipNotifications(now);
     updateUsb(now);
 
     const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased()
