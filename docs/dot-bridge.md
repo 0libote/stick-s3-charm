@@ -49,3 +49,12 @@ The relay prints each recognized clip and deletes its temporary audio files. Add
 The [local MCP Events prototype](../mac/charm_events.py) runs on loopback and uses distinct `CHARM_MCP_TOKEN` and `CHARM_INGEST_TOKEN` values from the environment. Supply a private database path with `--database`. The relay's optional `--publish` posts the transcript to the local bridge. The bridge accepts that request only when a verified subscription exists. A successful callback acknowledges receipt and ChatGPT processes the event asynchronously.
 
 This prototype has been exercised with a simulated callback. Before a real Dot subscription, connect through an authenticated HTTPS deployment or [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The local test bearer token is for local clients. Live ChatGPT needs a supported authentication configuration such as OAuth or an authenticated private tunnel adapter. Keep the separate ingestion endpoint private during the Mac bench test. Use a short typed phrase for the first live subscription test before connecting the phone's transcript submission.
+
+
+## Private hosted test
+
+The [hosted bridge source](../hosted-bridge/worker.mjs) targets a private ChatGPT Site with MCP enabled and a D1 binding named `DB`. Package it as `dist/server/index.js` and include the supplied Drizzle migration. Sites provides the authenticated owner identity. The bridge uses that identity to scope subscriptions and the test form, and accepts callback URLs on OpenAI-operated domains.
+
+After connecting the Site’s `/mcp` endpoint with OAuth, ask the Dot to subscribe to `voice_request.created` and acknowledge the phrase without taking any other action. Open the private bridge page and submit the test phrase. A success message confirms ChatGPT accepted the callback. The Dot’s reply is the separate confirmation that it processed the event.
+
+The hosted test form is intended for this first verification. The iPhone still needs an authenticated submission path before it can send transcripts automatically.
