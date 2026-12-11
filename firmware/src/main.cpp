@@ -12,6 +12,7 @@
 #include "ima_adpcm.h"
 #include "firmware_update.h"
 #include <Preferences.h>
+#include "offline_audio.h"
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
@@ -23,7 +24,8 @@ constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
-constexpr uint8_t firmwareVersion[] = {1, 5, 0};
+constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
+constexpr uint8_t firmwareVersion[] = {1, 6, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -86,9 +88,9 @@ unsigned micPending = 0;
 constexpr uint32_t usbSampleRate = 18000;
 constexpr size_t usbChunkSamples = usbSampleRate / 50;
 constexpr size_t usbMaxSamples = usbSampleRate * 5;
-int16_t *usbClip = nullptr;
-size_t usbClipSamples = 0;
-bool usbRecording = false;
+int16_t *localClip = nullptr;
+size_t localClipSamples = 0;
+bool localRecording = false;
 bool clipReadyForUsb = false;
 bool sendingClip = false;
 size_t usbBytesSent = 0;
@@ -109,6 +111,7 @@ uint32_t clipActivityAt = 0;
 
 charm::FirmwareUpdate firmwareUpdate(firmwareVersion);
 std::mutex firmwareUpdateMutex;
+charm::OfflineAudio offline(firmwareUpdateMutex);
 
 class FirmwareUpdateCallbacks : public BLECharacteristicCallbacks {
     void onRead(BLECharacteristic *characteristic) override {
@@ -121,7 +124,7 @@ class FirmwareUpdateCallbacks : public BLECharacteristicCallbacks {
         const auto bytes = characteristic->getValue();
         std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
         if (!linked) return;
-        bool idle = audioState == AudioState::Idle && !sendingClip && !usbRecording &&
+        bool idle = audioState == AudioState::Idle && !sendingClip && !localRecording &&
             !holdingForAudio && !M5.BtnA.isPressed() && !M5.BtnB.isPressed();
         {
             std::lock_guard<std::mutex> clipLock(clipMutex);
@@ -142,6 +145,7 @@ class ConnectionCallbacks : public BLEServerCallbacks {
         {
             std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
             firmwareUpdate.disconnected();
+            offline.disconnect();
         }
         restartAdvertising = true;
     }
@@ -273,7 +277,7 @@ void updateUsb(uint32_t now) {
             if (!clipReadyForUsb) {
                 Serial.println("CHARM WAIT");
             } else {
-                Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(usbClipSamples));
+                Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(localClipSamples));
                 usbBytesSent = 0;
                 lastUsbWrite = now;
                 sendingClip = true;
@@ -282,10 +286,10 @@ void updateUsb(uint32_t now) {
     }
     if (!sendingClip) return;
 
-    const size_t clipBytes = usbClipSamples * sizeof(*usbClip);
+    const size_t clipBytes = localClipSamples * sizeof(*localClip);
     const size_t bytesToWrite = min(usbChunkBytes, clipBytes - usbBytesSent);
     if (Serial.availableForWrite() >= static_cast<int>(bytesToWrite)) {
-        const auto *bytes = reinterpret_cast<const uint8_t *>(usbClip);
+        const auto *bytes = reinterpret_cast<const uint8_t *>(localClip);
         const size_t written = Serial.write(bytes + usbBytesSent, bytesToWrite);
         usbBytesSent += written;
         if (written) lastUsbWrite = now;
@@ -335,16 +339,19 @@ void updateAudio(uint32_t now) {
         recordingStopped = false;
         holdingForAudio = true;
         audioStateSince = now;
-        usbRecording = !linked;
+        localRecording = !linked;
         clipReadyForUsb = false;
-        usbClipSamples = 0;
-        if ((usbRecording && !usbClip) || !M5.Mic.begin()) {
+        localClipSamples = 0;
+        const bool saveOffline = localRecording && offline.enabled;
+        if ((saveOffline && (!offline.healthy || offline.full())) || (localRecording && !localClip) || !M5.Mic.begin()) {
+            localRecording = false;
             audioState = AudioState::Error;
             ++audioErrors;
             publishDeviceInfo();
             return;
         }
-        if (!usbRecording) {
+        offline.recording = saveOffline;
+        if (!localRecording) {
             std::lock_guard<std::mutex> lock(clipMutex);
             if (++clipGeneration == 0) ++clipGeneration;
             publishedClipBytes = 0;
@@ -358,7 +365,7 @@ void updateAudio(uint32_t now) {
         audioState = AudioState::Recording;
         ++recordings;
         publishDeviceInfo();
-        if (!usbRecording) announceAudio();
+        if (!localRecording) announceAudio();
     }
     else if (released && audioState == AudioState::Recording) {
         recordingStopped = true;
@@ -368,23 +375,29 @@ void updateAudio(uint32_t now) {
     if (audioState == AudioState::Error && now - audioStateSince >= sentDisplayMs) audioState = AudioState::Idle;
     if (audioState != AudioState::Recording) return;
 
-    if (usbRecording) {
-        if (keepRecording && usbClipSamples < usbMaxSamples) {
+    if (localRecording) {
+        const size_t limit = offline.recording ? charm::OfflineQueue::maxBytes * 2 : usbMaxSamples;
+        const auto rate = offline.recording ? widebandSampleRate : usbSampleRate;
+        const auto samples = offline.recording ? chunkSamples : usbChunkSamples;
+        if (keepRecording && localClipSamples < limit) {
             if (M5.Mic.isRecording() >= 2) return;
-            if (M5.Mic.record(usbClip + usbClipSamples, usbChunkSamples, usbSampleRate)) {
-                usbClipSamples += usbChunkSamples;
+            if (M5.Mic.record(localClip + localClipSamples, samples, rate)) {
+                localClipSamples += samples;
                 return;
             }
-            usbClipSamples = 0;
+            localClipSamples = 0;
         } else if (M5.Mic.isRecording()) {
             return;
         }
         M5.Mic.end();
         latchedRecording = false;
-        clipReadyForUsb = usbClipSamples > 0;
-        if (!clipReadyForUsb) ++audioErrors;
+        clipReadyForUsb = !offline.recording && localClipSamples > 0;
+        const bool saved = clipReadyForUsb || (offline.recording && localClipSamples && offline.save(localClip, localClipSamples));
+        offline.recording = false;
+        localRecording = false;
+        if (!saved) ++audioErrors;
         publishDeviceInfo();
-        audioState = clipReadyForUsb ? AudioState::Idle : AudioState::Error;
+        audioState = saved ? AudioState::Idle : AudioState::Error;
         audioStateSince = now;
         return;
     }
@@ -491,6 +504,12 @@ void drawFace(uint32_t now) {
         case AudioState::Recording: {
             active = true;
             accent = red;
+            if (offline.recording) {
+                snprintf(transferText, sizeof(transferText), "Local %us", static_cast<unsigned>(30 - localClipSamples / widebandSampleRate));
+                label = transferText;
+                hint = latchedRecording ? "TAP TO SAVE" : "RELEASE TO SAVE";
+                break;
+            }
             label = "Listening";
             hint = latchedRecording ? "TAP TO SEND" : "RELEASE TO SEND";
             break;
@@ -500,8 +519,18 @@ void drawFace(uint32_t now) {
             accent = red;
             label = classic ? "Audio error" : "Mic error";
             hint = "TRY AGAIN";
+            if (offline.enabled && !phoneLinked) {
+                label = offline.full() ? "Queue full" : "Save error";
+                hint = "OPEN CHARM LINK";
+            }
             break;
         case AudioState::Idle: {
+            if (offline.enabled && !phoneLinked) {
+                snprintf(transferText, sizeof(transferText), "Saved %u/5", offline.count());
+                label = !offline.healthy ? "Save error" : offline.full() ? "Queue full" : offline.count() ? transferText : "Offline";
+                if (!offline.healthy || offline.full()) hint = "OPEN CHARM LINK";
+                break;
+            }
             std::lock_guard<std::mutex> lock(clipMutex);
             if (!publishedClipBytes || streamState != 1) break;
             const auto elapsed = millis() - clipActivityAt;
@@ -595,10 +624,11 @@ void setup() {
     Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(20);
-    usbClip = static_cast<int16_t *>(heap_caps_malloc(
-        usbMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    localClip = static_cast<int16_t *>(heap_caps_malloc(
+        charm::OfflineQueue::maxBytes * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
     if (preferences.begin("charm", false)) {
+        offline.begin(preferences);
         charm::Avatar savedAvatar{};
         if (preferences.isKey("avatar") && preferences.getBytes("avatar", savedAvatar.data(), savedAvatar.size()) == savedAvatar.size()
             && charm::validAvatar(savedAvatar)) {
@@ -621,7 +651,7 @@ void setup() {
     audioSecurity.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     auto *server = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
-    auto *service = server->createService(BLEUUID(serviceId), 34);
+    auto *service = server->createService(BLEUUID(serviceId), 38);
     compatibilitySettings = service->createCharacteristic(
         compatibilitySettingsId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
             BLECharacteristic::PROPERTY_NOTIFY);
@@ -656,6 +686,9 @@ void setup() {
         displayInfoId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
     displayInfoCharacteristic->addDescriptor(new BLE2902());
     publishDeviceInfo();
+    auto *offlineControl = service->createCharacteristic(offlineId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+    offlineControl->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
+    offlineControl->setCallbacks(&offline);
     service->start();
 
     auto *advertising = BLEDevice::getAdvertising();
@@ -752,7 +785,7 @@ void loop() {
         }
     }
 
-    bool transferring = sendingClip;
+    bool transferring = sendingClip || (linked && offline.activity && now - offline.activity < transferIdleMs);
     {
         std::lock_guard<std::mutex> lock(clipMutex);
         transferring |= linked && streamState == 1 && bleBytesServed < publishedClipBytes

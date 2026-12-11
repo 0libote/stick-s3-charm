@@ -7,27 +7,6 @@ import UniformTypeIdentifiers
 import Voz
 #endif
 
-final class VoiceTransfer {
-    let generation: UInt32
-    var length: Int
-    let live: Bool
-    let format: StickAudioFormat
-    var complete: Bool
-    var offset = 0
-    var pendingBytes = 0
-    var audio = Data()
-    var displayedPercentage = 0
-
-    init(generation: UInt32, length: Int, live: Bool, complete: Bool, format: StickAudioFormat) {
-        self.generation = generation
-        self.length = length
-        self.live = live
-        self.format = format
-        self.complete = complete
-        if !live { audio.reserveCapacity(length) }
-    }
-}
-
 extension Data {
     mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
         var littleEndian = value.littleEndian
@@ -82,10 +61,10 @@ final class CharmVoice: ObservableObject {
     }
 
     func interruptTransfer() {
-        interruptLive()
+        preserveInterruptedLive()
         #if canImport(Voz)
         if let comparison {
-            comparison.interruptLive()
+            comparison.preserveInterruptedLive()
             comparison.status = "Test recording interrupted."
         }
         #endif
@@ -227,9 +206,15 @@ final class CharmVoice: ObservableObject {
 
     private func failLive(_ message: String) {
         diagnostics.record(.transcriptionFailed)
-        if let transcript { history.append(transcript, engine: liveEngine, isPartial: true) }
-        interruptLive()
+        preserveInterruptedLive()
         status = message
+    }
+
+    private func preserveInterruptedLive() {
+        if liveID != nil, let transcript {
+            history.append(transcript, engine: liveEngine, isPartial: true)
+        }
+        interruptLive()
     }
 
     private func processLiveAudio() {
@@ -451,17 +436,23 @@ final class CharmVoice: ObservableObject {
         }
     }
 
-    func transcribe(_ audio: Data) {
+    var busy: Bool { liveID != nil || activeClip != nil }
+    private var offlineID: UUID?
+    private var offlineCompletion: ((Bool) -> Void)?
+
+    func transcribe(_ audio: Data, offlineID: UUID? = nil, completion: ((Bool) -> Void)? = nil) {
         cancel()
         deliverRecording = true
         #if canImport(Voz)
-        if testArmed || preparingTest {
+        if offlineID == nil && (testArmed || preparingTest) {
             disarmTest()
             status = "Comparison needs streaming firmware. This recording wasn’t sent."
             return
         }
         #endif
         let id = UUID()
+        self.offlineID = offlineID
+        offlineCompletion = completion
         activeClip = id
         status = "Preparing transcription…"
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Transcribe charm recording") { [weak self] in
@@ -545,13 +536,13 @@ final class CharmVoice: ObservableObject {
     }
 
     private func completeClip(_ text: String, engine: String) {
-        history.append(text, engine: engine)
+        let saved = history.append(text, engine: engine, offlineID: offlineID)
         let recognized = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         transcript = recognized ? text : nil
         status = recognized ? "Voice transcript · \(engine)" : "No speech recognized · \(engine)"
         diagnostics.record(recognized ? .transcriptionComplete : .transcriptionEmpty)
-        if recognized, canDeliver { Task { @MainActor in delivery.accept(text) } }
-        finish()
+        if recognized, saved, canDeliver { Task { @MainActor in delivery.accept(text) } }
+        finish(saved: saved)
     }
 
     private func fail(_ message: String) {
@@ -560,7 +551,11 @@ final class CharmVoice: ObservableObject {
         finish()
     }
 
-    private func finish() {
+    private func finish(saved: Bool = false) {
+        let callback = offlineCompletion
+        offlineCompletion = nil
+        offlineID = nil
+        defer { callback?(saved) }
         #if canImport(Voz)
         vozSession?.cancel()
         vozSession = nil
@@ -577,7 +572,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func waveFile(_ pcm: Data) -> Data {
-        let sampleRate = Self.sampleRate
+        let sampleRate: UInt32 = offlineID == nil ? Self.sampleRate : 16_000
         var wav = Data("RIFF".utf8)
         wav.appendLittleEndian(UInt32(36 + pcm.count))
         wav.append(contentsOf: "WAVEfmt ".utf8)

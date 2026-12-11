@@ -52,7 +52,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private var avatarTimeout: DispatchWorkItem?
     var avatarLibrary: [CharmAvatar] { builtInAvatars + customAvatars }
 
-    private let chunkBytes = 480
+    private let chunkBytes = VoiceTransfer.chunkBytes
     private var clipData: CBCharacteristic?
     private var requestingWideband = false
     private var requestedWideband = false
@@ -62,6 +62,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     let diagnostics: CharmDiagnostics
     let voice: CharmVoice
+    lazy var offline = OfflineSync(voice: voice)
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var rememberedID: UUID?
@@ -234,6 +235,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func clearLink() {
+        offline.disconnect()
         firmwareControl = nil
         firmwareUpdateAvailable = false
         if firmwarePhase == .rebooting {
@@ -419,6 +421,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
                 peripheral.setNotifyValue(true, for: data)
             }
         }
+        if let control = service.characteristics?.first(where: { $0.uuid == OfflineSync.uuid }) {
+            offline.connect(peripheral, control: control)
+        }
         firmwareControl = service.characteristics?.first {
             $0.uuid == firmwareUpdateID && $0.properties.contains([.read, .write])
         }
@@ -474,6 +479,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == OfflineSync.uuid {
+            offline.received(characteristic, error: error)
+            return
+        }
         if characteristic == firmwareControl {
             receiveFirmwareStatus(characteristic, error: error)
             return
@@ -533,6 +542,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == OfflineSync.uuid {
+            offline.wrote(characteristic, error: error)
+            return
+        }
         if characteristic == firmwareControl {
             advanceFirmwareUpdate(peripheral, characteristic: characteristic, error: error)
             return
@@ -561,7 +574,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     func installFirmware(_ version: Version) {
         guard !updatingFirmware, connected, let peripheral, firmwareControl != nil,
               let installed = deviceInfo?.version, installed < version else { return }
-        guard transfer == nil, !applyingSettings else {
+        guard transfer == nil, !applyingSettings, offline.phase != .syncing else {
             firmwareUpdateStatus = "Wait for the current Stick operation to finish, then retry."
             return
         }
@@ -769,52 +782,43 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             requestWidebandIfReady()
             return
         }
-        if remaining > 0, !characteristic.isNotifying {
-            transfer.pendingBytes = min(chunkBytes, remaining)
+        let readSize = transfer.nextReadSize(notifying: characteristic.isNotifying)
+        if readSize > 0 {
+            transfer.pendingBytes = readSize
             var command = Data()
             command.appendLittleEndian(transfer.generation)
             command.appendLittleEndian(UInt32(transfer.offset))
             peripheral?.writeValue(command, for: characteristic, type: .withResponse)
         }
         transferTimeout?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.failTransfer("Voice transfer timed out. Try another recording.")
+        let recoverTail = transfer.waitingForTail
+        let timeout = DispatchWorkItem { [weak self, weak transfer] in
+            guard let self, let transfer, self.transfer === transfer else { return }
+            if recoverTail {
+                // The final length can arrive before the last notification.
+                transfer.requestRecovery(through: transfer.length)
+                self.advanceTransfer(characteristic)
+            } else {
+                self.failTransfer("Voice transfer timed out. Try another recording.")
+            }
         }
         transferTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (recoverTail ? 0.5 : 12), execute: timeout)
     }
 
     private func receiveChunk(_ data: Data) {
         guard let clipData, let transfer else { return }
         let chunk: Data
-        if transfer.pendingBytes > 0 {
-            guard data.count == transfer.pendingBytes else {
-                failTransfer("Recording changed or the audio transfer was incomplete.")
-                return
-            }
-            chunk = data
-            transfer.pendingBytes = 0
-        } else if clipData.isNotifying, data.count > 8 {
-            let generation = data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self)) }
-            let offset = Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) })
-            guard generation == transfer.generation else { return }
-            if offset < transfer.offset { return }
-            if offset > transfer.offset {
-                let remaining = transfer.length - transfer.offset
-                if remaining > 0 {
-                    transfer.pendingBytes = min(chunkBytes, remaining)
-                    var command = Data()
-                    command.appendLittleEndian(transfer.generation)
-                    command.appendLittleEndian(UInt32(transfer.offset))
-                    peripheral?.writeValue(command, for: clipData, type: .withResponse)
-                }
-                return
-            }
-            chunk = Data(data.dropFirst(8))
-        } else {
+        switch transfer.receive(data, notifying: clipData.isNotifying) {
+        case .ignored: return
+        case .invalid:
+            failTransfer("Recording changed or the audio transfer was incomplete.")
             return
+        case .gap:
+            advanceTransfer(clipData)
+            return
+        case .audio(let bytes): chunk = bytes
         }
-        transfer.offset += chunk.count
         if transfer.live {
             voice.appendLive(chunk)
         } else {
@@ -914,6 +918,7 @@ private struct CharmLinkView: View {
                         Button("Connect Stick S3", action: charm.connect)
                     }
                 }
+                OfflineSection(sync: charm.offline).disabled(charm.updatingFirmware)
                 Section("Transcript") {
                     CharmTranscriptView(voice: charm.voice, instruction: charm.connected ?
                         (charm.deviceInfo?.talkMode ?? .pushToTalk).instruction :

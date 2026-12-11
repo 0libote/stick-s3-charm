@@ -66,17 +66,34 @@ In Xcode, select your Apple account’s team under **Signing & Capabilities** an
 
 ### Voz development build
 
-With Xcode 26 or later, run `xcodegen generate --spec project-voz.yml` from `ios` to build the optional Voz integration for iOS 18 and later. On the phone, open **Settings → Transcription** to choose **Voz (Recommended)** for live dictation or tap **Test Apple Speech and Voz** to compare both engines. Settings shows progress during the roughly 337 MB first download. Once the test is ready, open the **Charm** tab and record within two minutes. Both engines show their results from the same recording, which stays out of the automatic delivery queue. The selected engine resumes for subsequent recordings. The app uses Voz by Desert Ant Labs only for streaming recordings. The standard project continues to use Apple Speech and supports iOS 17.
+With Xcode 26 or later, run `xcodegen generate --spec project-voz.yml` from `ios` to build the optional Voz integration for iOS 18 and later. On the phone, open **Settings → Transcription** to choose **Voz (Recommended)** for live dictation or tap **Test Apple Speech and Voz** to compare both engines. Settings shows progress during the roughly 337 MB first download. Once the test is ready, open the **Charm** tab and record within two minutes. Both engines show their results from the same recording, which stays out of the automatic delivery queue. The selected engine resumes for subsequent recordings. When selected, Voz by Desert Ant Labs also transcribes synced offline recordings. The standard project continues to use Apple Speech and supports iOS 17.
 
 ## First recording
 
 1. Open Charm Link, tap **Connect Stick S3**, and select your charm in Apple’s accessory picker on iOS 18 or later. On iOS 17, allow Bluetooth access. Charm Link remembers the Stick and reconnects until you tap **Disconnect**.
 2. With Charm Link open for the first recording, hold the blue button until **Listening** appears, speak, then release. Allow Speech Recognition if prompted. With streaming firmware, the transcript appears in short segments while you speak. The Stick sends any remaining audio when you release the button. There is no five-second cutoff in Bluetooth streaming mode.
-3. Read the transcript in Charm Link, use **Copy** to paste it somewhere yourself, or use **Share** to choose a destination from the iOS share sheet. Charm Link displays the latest transcript in memory. Copy or share it before recording another clip if you want to keep it.
+3. Read the transcript in Charm Link, use **Copy** to paste it somewhere yourself, or use **Share** to choose a destination from the iOS share sheet. Charm Link saves recognised text on this iPhone. Open **History** to revisit it after another recording or an app restart.
 
 With firmware 1.4.0 and an updated Charm Link, Bluetooth capture uses 16 kHz mono IMA ADPCM at the same 64 kbps audio payload rate. The app and Stick fall back to 8 kHz μ-law when paired with an older build. USB capture still uses PCM.
 
 Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Recording travels over Bluetooth, and transcription runs on the iPhone when on-device recognition is available for its language. For optional hands-free delivery to an existing Dot, see the [private self-hosted bridge](self-hosted/README.md).
+
+## Offline recording (development firmware 1.6.0)
+
+1. Build the current Charm Link and firmware together. With the Stick connected, open **Charm → Offline recordings → Enable offline recording**. This is optional. With offline recording off, disconnected capture keeps the existing five-second USB behaviour.
+2. Move out of Bluetooth range or turn Bluetooth off. Wait for **Offline** on the Stick. Record with your usual talk mode. **Local** shows the time remaining. Release or tap to finish, then wait for the saved count before switching off. Each clip stops at 30 seconds. The queue holds five clips across restarts. **Queue full** means new recordings are blocked until space is available.
+3. Return within range with Bluetooth on. Charm Link checks the queue automatically on connection. If you tapped **Disconnect** in the app, tap **Connect Stick S3** again. Keep Charm Link open for the first sync and allow speech recognition if prompted. The app checks each download, transcribes oldest first and saves the text in **History** with the transcription time. Automatic Dot delivery applies if enabled.
+4. If sync is interrupted, reconnect. A failed transcription or empty result leaves the audio on the Stick. Use **Retry sync** or confirm **Discard oldest recording** to skip it permanently. The Stick removes each clip after the app confirms a saved transcript. This confirmation is independent of Dot delivery.
+
+The queue uses 16 kHz mono IMA ADPCM. It uses LittleFS in the existing 1.5 MiB data partition and only formats a blank partition. Audio is stored without encryption on the Stick. Bluetooth access requires the phone's offline key, held in the iOS Keychain. Sync all clips and turn off offline recording before changing phones or resetting pairing. Losing the key can make queued recordings inaccessible. Clearing iPhone history does not erase the Stick.
+
+Offline mode applies to recordings **started while disconnected**. A drop during live streaming uses partial transcript recovery. Power loss before an offline save finishes can lose the current clip.
+
+## Transcript history and recovery
+
+Search **History** by text or transcription engine. Swipe right on a transcript to mark or unmark a favourite. Swipe left and tap **Delete** to remove one entry. The **History options** menu filters the list to favourites or partial transcripts. **Clear all history** asks for confirmation and deletes every history entry, including favourites and entries outside the current search. Deleting history leaves the current Charm preview and any queued or delivered messages unchanged.
+
+If a Bluetooth packet goes missing, Charm Link tries to read the missing audio while it is still available on the connected Stick. If the transfer or transcription stops, or a new recording replaces one still being transcribed, Charm Link saves any available live preview as **Partial**. Partial transcripts stay out of automatic Dot delivery. History stores text only. If recognition hasn't produced text yet, an interruption can still lose the recording.
 
 ## Settings
 
@@ -110,6 +127,15 @@ node --check hosted-bridge/worker.mjs
 ```
 
 Use an iPhone and a Stick S3 to verify pairing, recording, Bluetooth firmware installation, and reconnect. Follow the [private Dot bridge setup](self-hosted/README.md) for a live delivery check.
+
+For a recording smoke test, use a different spoken number for each clip so you can spot gaps and duplicates.
+
+1. Record a short clip and a clip longer than 30 seconds. Check the first and last words and verify one History entry per clip with a single engine selected.
+2. After granting permissions, repeat with the app backgrounded and with the phone locked. Unlock and check History and Diagnostics.
+3. Disconnect the Stick after live text appears, before releasing the button. Check for one partial entry and no automatic delivery. Reconnect, record again and check that the new entry contains only the new words.
+4. Favourite an entry, relaunch, search for it, then delete it from the filtered list. Verify unrelated entries remain after a second relaunch. Test clearing history only with disposable transcripts.
+
+For an offline hardware check, record two distinct phrases with Bluetooth off. Reboot after both saves and check the count. Reconnect, interrupt the download, then reconnect again. Expect both phrases once in History and an empty queue. Repeat with five clips, verify that a sixth is refused, and test a silent clip with retry and discard. Check that older firmware hides the offline controls and disabling offline mode restores USB capture.
 
 ## Avatars
 
