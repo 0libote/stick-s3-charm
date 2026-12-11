@@ -30,10 +30,12 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         case downloading, starting, receiving, committing, rebooting
     }
     private var firmwarePhase: FirmwarePhase?
+    private let displayInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A09")
     private var settingsControl: CBCharacteristic?
     private var dedicatedSettingsControl: CBCharacteristic?
     private var pendingDeviceInfo: Set<CBUUID> = []
     private var expectedSettings: StickSettings?
+    private var expectsDisplayLayout = false
     private var settingsTimeout: DispatchWorkItem?
     @Published private(set) var deviceInfo: CharmDeviceInfo?
     @Published private(set) var settingsStatus: String?
@@ -209,8 +211,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         guard !updatingFirmware, let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
               deviceInfo.settings != settings, pendingAvatarChecksum == nil else { return }
         expectedSettings = settings
+        expectsDisplayLayout = deviceInfo.supportsDisplayLayout
         settingsStatus = "Applying on Stick…"
-        let command = deviceInfo.supportsCustomSettings ? settings.command(includePowerOff: deviceInfo.supportsPowerOff) :
+        let command = deviceInfo.supportsCustomSettings ? settings.command(includePowerOff: deviceInfo.supportsPowerOff,
+                             includeLayout: deviceInfo.supportsDisplayLayout) :
             Data([settings.mode.rawValue, settings.timeout == .never ? 0 : 1])
         peripheral.writeValue(command, for: settingsControl, type: .withResponse)
         let timeout = DispatchWorkItem { [weak self] in
@@ -421,7 +425,8 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         firmwareUpdateAvailable = firmwareControl != nil
         dedicatedSettingsControl = service.characteristics?.first(where: { $0.uuid == settingsID })
         let infoChannels = (service.characteristics ?? []).filter {
-            $0.uuid == compatibilitySettingsID || ($0.uuid == deviceInfoID && dedicatedSettingsControl != nil)
+            $0.uuid == compatibilitySettingsID ||
+                ([deviceInfoID, displayInfoID].contains($0.uuid) && dedicatedSettingsControl != nil)
         }
         pendingDeviceInfo = Set(infoChannels.map(\.uuid))
         deviceInfoStatus = infoChannels.isEmpty ? "Stick settings weren’t discovered." : "Reading Stick settings…"
@@ -435,7 +440,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
         guard self.peripheral == peripheral else { return }
-        if characteristic.uuid == deviceInfoID || characteristic.uuid == compatibilitySettingsID {
+        if [deviceInfoID, compatibilitySettingsID, displayInfoID].contains(characteristic.uuid) {
             if error == nil, characteristic.isNotifying, deviceInfo == nil {
                 peripheral.readValue(for: characteristic)
             }
@@ -473,9 +478,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             receiveFirmwareStatus(characteristic, error: error)
             return
         }
-        if characteristic.uuid == deviceInfoID || characteristic.uuid == compatibilitySettingsID {
+        if [deviceInfoID, compatibilitySettingsID, displayInfoID].contains(characteristic.uuid) {
             pendingDeviceInfo.remove(characteristic.uuid)
-            guard error == nil, let data = characteristic.value, let info = CharmDeviceInfo(data) else {
+            guard error == nil, let data = characteristic.value, let info = CharmDeviceInfo(data, includesLayout: characteristic.uuid == displayInfoID) else {
                 if deviceInfo == nil && pendingDeviceInfo.isEmpty {
                     deviceInfoStatus = "Couldn’t read Stick settings. Disconnect and reconnect to try again."
                 }
@@ -486,6 +491,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             } else if settingsControl == nil {
                 settingsControl = dedicatedSettingsControl
             }
+            if deviceInfo?.supportsDisplayLayout == true && !info.supportsDisplayLayout { return }
             deviceInfoStatus = nil
             deviceInfo = info
             if firmwarePhase == .rebooting, firmwareLinkRestarted, let target = firmwareTarget,
@@ -497,8 +503,13 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
                 }
             }
             requestWidebandIfReady()
-            if let expectedSettings, info.settings == expectedSettings {
-                finishSettings(nil)
+            if let expectedSettings {
+                var confirmed = info.settings
+                if !expectsDisplayLayout {
+                    confirmed.layout = expectedSettings.layout
+                    confirmed.hideBattery = expectedSettings.hideBattery
+                }
+                if confirmed == expectedSettings { finishSettings(nil) }
             }
             if let pendingAvatarChecksum, info.avatarChecksum == pendingAvatarChecksum {
                 finishAvatar(nil)

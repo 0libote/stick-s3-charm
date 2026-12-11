@@ -113,6 +113,11 @@ struct CharmSettingsView: View {
                 }
                 Section("Appearance") {
                     NavigationLink {
+                        StickDisplayPreview(charm: charm)
+                    } label: {
+                        Label("Display preview", systemImage: "rectangle.portrait")
+                    }
+                    NavigationLink {
                         CharmAvatarView(charm: charm)
                     } label: {
                         Label("Avatars", systemImage: "face.smiling")
@@ -320,5 +325,199 @@ struct CharmSettingsView: View {
             latest = .bundled
             updateStatus = "Couldn’t check published versions. Showing the versions listed by this app build."
         }
+    }
+}
+
+private struct StickDisplayPreview: View {
+    private enum Screen: String, CaseIterable, Identifiable {
+        case ready = "Ready"
+        case listening = "Listening"
+        case latched = "Hands-free listening"
+        case sending = "Sending"
+        case sent = "Sent"
+        case offline = "Offline"
+        case disconnected = "Transfer disconnected"
+        case error = "Audio error"
+        case tapped = "Tap sent"
+
+        var id: Self { self }
+        var linked: Bool { self != .offline && self != .disconnected }
+        var active: Bool { self != .ready && self != .offline }
+        var recording: Bool { self == .listening || self == .latched }
+    }
+
+    @ObservedObject var charm: CharmConnection
+    @State private var layout: StickSettings.DisplayLayout?
+    @State private var animates: Bool?
+    @State private var hideBattery: Bool?
+    @State private var screen = Screen.ready
+    @State private var previewTalkMode: TalkMode?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var currentLayout: StickSettings.DisplayLayout {
+        layout ?? charm.deviceInfo.map { $0.supportsDisplayLayout ? $0.settings.layout : .classic } ?? .focus
+    }
+
+    private var currentAnimation: Bool { animates ?? charm.deviceInfo?.settings.animates ?? false }
+    private var batteryHidden: Bool { hideBattery ?? charm.deviceInfo?.settings.hideBattery ?? false }
+    private var talkMode: TalkMode { previewTalkMode ?? charm.deviceInfo?.settings.mode ?? .pushToTalk }
+
+    var body: some View {
+        Form {
+            Section {
+                TimelineView(.animation(minimumInterval: 0.066, paused: !currentAnimation || reduceMotion)) { timeline in
+                    display(at: timeline.date)
+                        .frame(width: 162, height: 288)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                Picker("Preview state", selection: $screen) {
+                    ForEach(Screen.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Preview talk mode", selection: Binding(get: { talkMode }, set: { previewTalkMode = $0 })) {
+                    ForEach(TalkMode.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            Section {
+                Picker("Layout", selection: Binding(get: { currentLayout }, set: { layout = $0 })) {
+                    ForEach(StickSettings.DisplayLayout.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Animate face", isOn: Binding(get: { currentAnimation }, set: { animates = $0 }))
+                Toggle("Show battery only when low", isOn: Binding(get: { batteryHidden }, set: { hideBattery = $0 }))
+                NavigationLink("Choose or draw an avatar") {
+                    CharmAvatarView(charm: charm)
+                }
+            } footer: {
+                Text("Focus shrinks the face during activity. Minimal hides it during activity. Classic keeps the original layout.")
+            }
+            Section {
+                if let info = charm.deviceInfo, info.supportsDisplayLayout {
+                    Button("Apply to Stick") {
+                        var settings = info.settings
+                        settings.layout = currentLayout
+                        settings.animates = currentAnimation
+                        settings.hideBattery = batteryHidden
+                        charm.setDeviceSettings(settings)
+                    }
+                    .disabled(charm.applyingSettings ||
+                              (currentLayout == info.settings.layout && currentAnimation == info.settings.animates &&
+                               batteryHidden == info.settings.hideBattery))
+                    if let status = charm.settingsStatus { Text(status).foregroundStyle(.secondary) }
+                } else {
+                    Text(charm.connected ? "Layout changes require Stick firmware with display layout support." :
+                            "Connect your Stick to apply display changes.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Display preview")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func display(at date: Date) -> some View {
+        let classic = currentLayout == .classic
+        let compact = !classic && screen.active
+        let minimal = compact && currentLayout == .minimal
+        let motion = currentAnimation && !reduceMotion
+        let time = date.timeIntervalSinceReferenceDate
+        let bob = motion ? CGFloat(Int(sin(time / 0.4) * 4)) : 0
+        let background = color(0x0863)
+        let muted = color(0xBDF7)
+        let ice = color(0xA6DF)
+        let mint = color(0x7FF6)
+        let red = color(0xFC10)
+        let amber = color(0xFD6E)
+        let battery = charm.deviceInfo?.batteryPercent ?? 72
+        let batteryText = charm.deviceInfo != nil && charm.deviceInfo?.batteryPercent == nil ? "--%" : "\(battery)%"
+        let batteryAccessibility = !batteryHidden || battery <= 20 ? ", \(batteryText)" : ""
+        let headerY: CGFloat = classic ? 26 : 15
+        let labelY: CGFloat = classic ? 177 : compact ? 145 : 169
+        let accent: Color = switch screen {
+        case .listening, .latched, .error: red
+        case .sending, .disconnected: amber
+        case .sent, .tapped: mint
+        default: ice
+        }
+        let recordingHint = screen == .latched || talkMode == .toggle ? "TAP TO SEND" : "RELEASE TO SEND"
+        let idleHint: String = switch talkMode {
+        case .pushToTalk: "HOLD TO RECORD"
+        case .toggle: "TAP TO RECORD"
+        case .both: classic ? "TAP OR HOLD TO RECORD" : "TAP OR HOLD\nTO RECORD"
+        }
+        let label: String = switch screen {
+        case .listening, .latched: "Listening"
+        case .sending: classic ? "Sending 64%" : "Sending"
+        case .sent: classic ? "Sent 100%" : "Sent"
+        case .disconnected: "No phone"
+        case .error: classic ? "Audio error" : "Mic error"
+        case .tapped: classic ? "Ready" : "Tap sent"
+        default: "Ready"
+        }
+        let hint: String = switch screen {
+        case .listening, .latched: recordingHint
+        case .sending, .sent: "TO PHONE"
+        case .disconnected: classic ? "CONNECT FOR VOICE" : "OPEN CHARM LINK"
+        case .error: "TRY AGAIN"
+        case .tapped: classic ? "TAP SENT" : idleHint
+        default: idleHint
+        }
+
+        return GeometryReader { proxy in
+            let scale = proxy.size.width / 135
+            ZStack(alignment: .topLeading) {
+                background
+                if !classic {
+                    Circle().fill(screen.linked ? mint : .clear)
+                        .overlay { Circle().strokeBorder(screen.linked ? mint : muted) }
+                        .frame(width: 6, height: 6).position(x: 13, y: 15)
+                    Rectangle().fill(color(0x29CA)).frame(width: 115, height: 1).position(x: 67.5, y: 28)
+                }
+                lcdText(classic ? (screen.linked ? "PHONE LINKED" : "CHARM") : (screen.linked ? "Linked" : "Offline"),
+                        size: 9, color: classic && screen.linked ? mint : muted)
+                    .frame(width: 102, alignment: .leading).position(x: classic ? 59 : 72, y: headerY)
+                if !batteryHidden || battery <= 20 {
+                    lcdText(batteryText, size: 9, color: battery <= 20 ? color(0xFD0F) : muted)
+                        .frame(width: 30, alignment: .trailing).position(x: classic ? 111 : 109, y: headerY)
+                }
+                if !minimal {
+                    let avatar = charm.selectedAvatar
+                    let size: CGFloat = avatar == nil ? (compact ? 54 : 76) : (compact ? 60 : 84)
+                    let y: CGFloat = (classic ? 103 : compact ? 79 : 101) + bob
+                    if avatar == nil {
+                        Circle().strokeBorder(ice).frame(width: size + 14, height: size + 14).position(x: 67, y: y)
+                    }
+                    AvatarArt(avatar: avatar, blinking: motion && time.truncatingRemainder(dividingBy: 3.2) < 0.13)
+                        .frame(width: size, height: size).position(x: 67, y: y)
+                }
+                if !classic && screen.recording {
+                    Circle().fill(red).frame(width: minimal ? 20 : 6, height: minimal ? 20 : 6)
+                        .position(x: minimal ? 67 : 14, y: minimal ? 79 : 126)
+                }
+                lcdText(label, size: 17, color: classic ? ice : accent).position(x: 67, y: labelY)
+                if !classic && screen == .sending {
+                    Rectangle().fill(color(0x29CA)).frame(width: 109, height: 5).position(x: 67.5, y: 168.5)
+                    Rectangle().fill(accent).frame(width: 69, height: 5).position(x: 47.5, y: 168.5)
+                    lcdText("64%", size: 9, color: accent).position(x: 67, y: 184)
+                }
+                if !classic {
+                    Rectangle().fill(color(0x1947)).frame(width: 119, height: 28).position(x: 67.5, y: 214)
+                }
+                lcdText(hint, size: 9, color: classic ? muted : color(0xEFBF)).position(x: 67, y: 214)
+            }
+            .frame(width: 135, height: 240)
+            .scaleEffect(scale, anchor: .topLeading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(screen.linked ? "Phone linked" : "Phone offline")\(batteryAccessibility), \(label), \(hint)")
+        }
+    }
+
+    private func lcdText(_ string: String, size: CGFloat, color: Color) -> some View {
+        Text(string).font(.system(size: size, weight: .medium, design: .monospaced))
+            .foregroundStyle(color).multilineTextAlignment(.center).fixedSize()
+    }
+
+    private func color(_ value: UInt16) -> Color {
+        Color(red: Double(value >> 11) / 31, green: Double((value >> 5) & 63) / 63,
+              blue: Double(value & 31) / 31)
     }
 }

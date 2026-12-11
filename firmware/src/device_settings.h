@@ -12,23 +12,38 @@ constexpr uint8_t allowedFlags = animation | ledListening | ledSending | ledConn
 constexpr uint32_t powerOffTimeoutMs[] = {0, 60000, 300000, 900000, 1800000, 3600000};
 constexpr uint32_t screenTimeoutMs[] = {0, 15000, 30000, 60000, 120000};
 
+enum class DisplayLayout : uint8_t { Focus, Classic, Minimal };
+
 struct DeviceSettings {
     uint8_t talkMode;
     uint8_t brightness;
     uint8_t timeout;
     uint8_t flags;
     uint8_t powerOffTimeout;
+    DisplayLayout layout;
+    bool hideBattery;
+
+    constexpr DeviceSettings(uint8_t talkMode, uint8_t brightness, uint8_t timeout, uint8_t flags,
+                             uint8_t powerOffTimeout, DisplayLayout layout = DisplayLayout::Focus,
+                             bool hideBattery = false)
+        : talkMode(talkMode), brightness(brightness), timeout(timeout), flags(flags),
+          powerOffTimeout(powerOffTimeout), layout(layout), hideBattery(hideBattery) {}
+
+    constexpr uint8_t displayOptions() const {
+        return uint8_t(layout) | (hideBattery ? 4 : 0);
+    }
 
     constexpr uint32_t encode() const {
-        return talkMode | (uint32_t(brightness) << 8) | (uint32_t(timeout) << 16) | (uint32_t(flags | (powerOffTimeout << 5)) << 24);
+        return talkMode | (uint32_t(displayOptions()) << 2) | (uint32_t(brightness) << 8) | (uint32_t(timeout) << 16) | (uint32_t(flags | (powerOffTimeout << 5)) << 24);
     }
 
     static constexpr DeviceSettings decode(uint32_t value) {
-        return {uint8_t(value), uint8_t(value >> 8), uint8_t(value >> 16), uint8_t((value >> 24) & 0x1f), uint8_t(value >> 29)};
+        return {uint8_t(value & 3), uint8_t(value >> 8), uint8_t(value >> 16), uint8_t((value >> 24) & 0x1f), uint8_t(value >> 29),
+                DisplayLayout((value >> 2) & 3), (value & (1U << 4)) != 0};
     }
 
     constexpr bool valid() const {
-        return talkMode <= 2 && brightness >= 16 && timeout < sizeof(screenTimeoutMs) / sizeof(*screenTimeoutMs)
+        return talkMode <= 2 && layout <= DisplayLayout::Minimal && brightness >= 16 && timeout < sizeof(screenTimeoutMs) / sizeof(*screenTimeoutMs)
             && (flags & ~allowedFlags) == 0 && powerOffTimeout < sizeof(powerOffTimeoutMs) / sizeof(*powerOffTimeoutMs);
     }
 

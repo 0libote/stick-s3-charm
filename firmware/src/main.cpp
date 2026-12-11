@@ -22,11 +22,13 @@ constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
-constexpr uint8_t firmwareVersion[] = {1, 4, 0};
+constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
+constexpr uint8_t firmwareVersion[] = {1, 5, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
-// Bit 7 of the talk-mode byte is unused in persisted settings.
+// Bits 6 and 7 of the talk-mode byte carry pending-write flags only.
+constexpr uint32_t preserveDisplay = 1U << 6;
 constexpr uint32_t preservePowerOff = 1U << 7;
 std::atomic<uint32_t> pendingSettings{noSettings};
 bool latchedRecording = false;
@@ -40,6 +42,7 @@ charm::Avatar pendingAvatar{};
 std::mutex avatarMutex;
 BLECharacteristic *compatibilitySettings;
 BLECharacteristic *deviceInfoCharacteristic;
+BLECharacteristic *displayInfoCharacteristic;
 constexpr size_t bleChunkBytes = 480;
 
 constexpr uint16_t readyColor = 0xA6DF;
@@ -167,11 +170,15 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
         }
         if (bytes.size() == 2 && static_cast<uint8_t>(bytes[0]) <= Both &&
             static_cast<uint8_t>(bytes[1]) <= 1) {
-            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff;
-        } else if (bytes.size() == 4 || bytes.size() == 5) {
+            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff | preserveDisplay;
+        } else if (bytes.size() >= 4 && bytes.size() <= 6) {
+            const uint8_t display = bytes.size() == 6 ? uint8_t(bytes[5]) : 0;
+            if (display & ~7) return;
             const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]),
-                uint8_t(bytes[3]), bytes.size() == 5 ? uint8_t(bytes[4]) : uint8_t(0)};
-            if (settings.valid()) pendingSettings = settings.encode() | (bytes.size() == 4 ? preservePowerOff : 0);
+                uint8_t(bytes[3]), bytes.size() >= 5 ? uint8_t(bytes[4]) : uint8_t(0),
+                charm::DisplayLayout(display & 3), (display & 4) != 0};
+            if (settings.valid()) pendingSettings = settings.encode() | (bytes.size() == 4 ? preservePowerOff : 0)
+                | (bytes.size() < 6 ? preserveDisplay : 0);
         }
     }
 };
@@ -199,7 +206,10 @@ void publishDeviceInfo() {
     memcpy(info + 9, &audioErrors, sizeof(audioErrors));
     deviceInfoCharacteristic->setValue(info, sizeof(info));
     compatibilitySettings->setValue(info, sizeof(info));
+    info[3] |= deviceSettings.displayOptions() << 2;
+    displayInfoCharacteristic->setValue(info, sizeof(info));
     if (linked) {
+        displayInfoCharacteristic->notify();
         deviceInfoCharacteristic->notify();
         compatibilitySettings->notify();
     }
@@ -441,55 +451,54 @@ void updateAudio(uint32_t now) {
 void drawFace(uint32_t now) {
     frame.fillScreen(background);
     const bool phoneLinked = linked;
+    const bool classic = deviceSettings.layout == charm::DisplayLayout::Classic;
+    const bool animate = deviceSettings.flags & charm::animation;
+    const uint16_t muted = 0xBDF7;
+    const uint16_t mint = 0x7FF6;
+    const uint16_t amber = 0xFD6E;
+    const uint16_t red = 0xFC10;
+    const int headerY = classic ? 26 : 15;
+
     frame.setTextSize(1);
     frame.setTextDatum(middle_left);
-    frame.setTextColor(phoneLinked ? 0x7FF6 : 0xBDF7);
-    frame.drawString(phoneLinked ? "PHONE LINKED" : "CHARM", 8, 26);
-
-    char batteryText[6] = "--%";
-    if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
-    frame.setTextDatum(middle_right);
-    frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : 0xBDF7);
-    frame.drawString(batteryText, 126, 26);
-    frame.setTextDatum(middle_center);
-
-    const bool animate = deviceSettings.flags & charm::animation;
-    const int y = 103 + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
-    const uint16_t color = readyColor;
-    if (charm::classicAvatar(avatar)) {
-        frame.drawCircle(67, y, 45, color);
-        frame.fillCircle(67, y, 38, color);
-        const int eyeHeight = animate && now % 3200 < 130 ? 1 : 5;
-        frame.fillEllipse(54, y - 4, 3, eyeHeight, background);
-        frame.fillEllipse(80, y - 4, 3, eyeHeight, background);
-        frame.drawLine(61, y + 10, 67, y + 13, background);
-        frame.drawLine(67, y + 13, 73, y + 10, background);
-    } else {
-        constexpr uint16_t palette[] = {readyColor, 0x7FF6, 0xFD6E, 0xD5FF};
-        constexpr int pixel = 7;
-        for (unsigned i = 0; i < 144; ++i) {
-            if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
-                frame.fillRect(25 + int(i % 12) * pixel, y - 42 + int(i / 12) * pixel,
-                               pixel, pixel, palette[avatar[1]]);
-            }
-        }
+    frame.setTextColor(classic && phoneLinked ? mint : muted);
+    frame.drawString(classic ? (phoneLinked ? "PHONE LINKED" : "CHARM") :
+                     (phoneLinked ? "Linked" : "Offline"), classic ? 8 : 21, headerY);
+    if (!classic) {
+        if (phoneLinked) frame.fillCircle(13, headerY, 3, mint);
+        else frame.drawCircle(13, headerY, 3, muted);
+        frame.drawFastHLine(10, 28, 115, 0x29CA);
     }
 
-    frame.setTextColor(color);
-    frame.setTextSize(2);
+    if (!deviceSettings.hideBattery || (batteryPercent >= 0 && batteryPercent <= 20)) {
+        char batteryText[6] = "--%";
+        if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
+        frame.setTextDatum(middle_right);
+        frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : muted);
+        frame.drawString(batteryText, classic ? 126 : 124, headerY);
+    }
+    frame.setTextDatum(middle_center);
+
     const char *label = "Ready";
     const bool recentTap = hasTapped && now - tappedAt < 1200;
     const char *hint = phoneLinked && recentTap ? "TAP SENT" :
         deviceSettings.talkMode == Toggle ? "TAP TO RECORD" : deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
+    bool active = false;
+    int progress = -1;
+    uint16_t accent = readyColor;
     char transferText[14];
     switch (audioState) {
         case AudioState::Recording: {
+            active = true;
+            accent = red;
             label = "Listening";
             hint = latchedRecording ? "TAP TO SEND" : "RELEASE TO SEND";
             break;
         }
         case AudioState::Error:
-            label = "Audio error";
+            active = true;
+            accent = red;
+            label = classic ? "Audio error" : "Mic error";
             hint = "TRY AGAIN";
             break;
         case AudioState::Idle: {
@@ -497,24 +506,81 @@ void drawFace(uint32_t now) {
             if (!publishedClipBytes || streamState != 1) break;
             const auto elapsed = millis() - clipActivityAt;
             if (bleBytesServed == publishedClipBytes && elapsed < sentDisplayMs) {
-                label = "Sent 100%";
+                active = true;
+                accent = mint;
+                label = classic ? "Sent 100%" : "Sent";
                 hint = "TO PHONE";
             } else if (phoneLinked && bleBytesServed < publishedClipBytes && elapsed < transferIdleMs) {
                 const auto percentage = static_cast<unsigned>(100 * bleBytesServed / publishedClipBytes);
                 snprintf(transferText, sizeof(transferText), "Sending %u%%", percentage);
-                label = transferText;
+                active = true;
+                accent = amber;
+                progress = static_cast<int>(percentage);
+                label = classic ? transferText : "Sending";
                 hint = "TO PHONE";
             } else if (!phoneLinked && elapsed < sentDisplayMs) {
+                active = true;
+                accent = amber;
                 label = "No phone";
-                hint = "CONNECT FOR VOICE";
+                hint = classic ? "CONNECT FOR VOICE" : "OPEN CHARM LINK";
             }
             break;
         }
     }
-    frame.drawString(label, 67, 177);
+    if (!classic && !active && phoneLinked && recentTap) {
+        active = true;
+        accent = mint;
+        label = "Tap sent";
+        hint = deviceSettings.talkMode == Toggle ? "TAP TO RECORD" :
+            deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
+    }
+    const bool compact = !classic && active;
+    const int y = (classic ? 103 : compact ? 79 : 101)
+        + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
+    if (deviceSettings.layout != charm::DisplayLayout::Minimal || !active) {
+        if (charm::classicAvatar(avatar)) {
+            const int radius = compact ? 27 : 38;
+            const int eyeOffset = compact ? 9 : 13;
+            const int eyeHeight = animate && now % 3200 < 130 ? 1 : compact ? 4 : 5;
+            frame.drawCircle(67, y, radius + 7, readyColor);
+            frame.fillCircle(67, y, radius, readyColor);
+            frame.fillEllipse(67 - eyeOffset, y - 4, 3, eyeHeight, background);
+            frame.fillEllipse(67 + eyeOffset, y - 4, 3, eyeHeight, background);
+            frame.drawLine(61, y + 10, 67, y + 13, background);
+            frame.drawLine(67, y + 13, 73, y + 10, background);
+        } else {
+            constexpr uint16_t palette[] = {readyColor, mint, amber, 0xD5FF};
+            const int pixel = compact ? 5 : 7;
+            for (unsigned i = 0; i < 144; ++i) {
+                if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
+                    frame.fillRect(67 + (int(i % 12) - 6) * pixel, y + (int(i / 12) - 6) * pixel,
+                                   pixel, pixel, palette[avatar[1]]);
+                }
+            }
+        }
+    }
+    const bool minimalActive = compact && deviceSettings.layout == charm::DisplayLayout::Minimal;
+    if (!classic && audioState == AudioState::Recording) {
+        frame.fillCircle(minimalActive ? 67 : 14, minimalActive ? 79 : 126, minimalActive ? 10 : 3, red);
+    }
+    frame.setTextSize(2);
+    frame.setTextColor(classic ? readyColor : accent);
+    frame.drawString(label, 67, classic ? 177 : compact ? 145 : 169);
     frame.setTextSize(1);
-    frame.setTextColor(0xBDF7);
-    frame.drawString(hint, 67, 214);
+    if (!classic && progress >= 0) {
+        frame.fillRect(13, 166, 109, 5, 0x29CA);
+        frame.fillRect(13, 166, 109 * progress / 100, 5, accent);
+        snprintf(transferText, sizeof(transferText), "%d%%", progress);
+        frame.drawString(transferText, 67, 184);
+    }
+    if (!classic) frame.fillRect(8, 200, 119, 28, 0x1947);
+    frame.setTextColor(classic ? muted : 0xEFBF);
+    if (!classic && strcmp(hint, "TAP OR HOLD TO RECORD") == 0) {
+        frame.drawString("TAP OR HOLD", 67, 209);
+        frame.drawString("TO RECORD", 67, 220);
+    } else {
+        frame.drawString(hint, 67, 214);
+    }
     frame.pushSprite(0, 0);
 }
 }
@@ -555,7 +621,7 @@ void setup() {
     audioSecurity.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     auto *server = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
-    auto *service = server->createService(BLEUUID(serviceId), 30);
+    auto *service = server->createService(BLEUUID(serviceId), 34);
     compatibilitySettings = service->createCharacteristic(
         compatibilitySettingsId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
             BLECharacteristic::PROPERTY_NOTIFY);
@@ -586,6 +652,9 @@ void setup() {
         update->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
         update->setCallbacks(&firmwareUpdateCallbacks);
     }
+    displayInfoCharacteristic = service->createCharacteristic(
+        displayInfoId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+    displayInfoCharacteristic->addDescriptor(new BLE2902());
     publishDeviceInfo();
     service->start();
 
@@ -668,7 +737,11 @@ void loop() {
         }
         const uint32_t settings = pendingSettings.exchange(noSettings);
         if (settings != noSettings) {
-            auto next = charm::DeviceSettings::decode(settings & ~preservePowerOff);
+            auto next = charm::DeviceSettings::decode(settings & ~(preservePowerOff | preserveDisplay));
+            if (settings & preserveDisplay) {
+                next.layout = deviceSettings.layout;
+                next.hideBattery = deviceSettings.hideBattery;
+            }
             if (settings & preservePowerOff) next.powerOffTimeout = deviceSettings.powerOffTimeout;
             const uint32_t encoded = next.encode();
             if (encoded != deviceSettings.encode() && preferences.putUInt("device", encoded) == sizeof(encoded)) {

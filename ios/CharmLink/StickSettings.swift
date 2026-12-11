@@ -22,6 +22,19 @@ enum TalkMode: UInt8, CaseIterable, Identifiable {
 }
 
 struct StickSettings: Equatable {
+    enum DisplayLayout: UInt8, CaseIterable, Identifiable {
+        case focus, classic, minimal
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .focus: "Focus"
+            case .classic: "Classic"
+            case .minimal: "Minimal"
+            }
+        }
+    }
+
     enum ScreenTimeout: UInt8, CaseIterable, Identifiable {
         case never, seconds15, seconds30, minute1, minutes2
         var id: Self { self }
@@ -75,15 +88,18 @@ struct StickSettings: Equatable {
     var timeout: ScreenTimeout
     var flags: UInt8
     var powerOffTimeout: PowerOffTimeout = .never
+    var layout: DisplayLayout = .focus
+    var hideBattery = false
 
     var animates: Bool {
         get { flags & 1 != 0 }
         set { flags = newValue ? flags | 1 : flags & ~1 }
     }
 
-    func command(includePowerOff: Bool) -> Data {
+    func command(includePowerOff: Bool, includeLayout: Bool = false) -> Data {
         var data = Data([mode.rawValue, brightness, timeout.rawValue, flags])
-        if includePowerOff { data.append(powerOffTimeout.rawValue) }
+        if includePowerOff || includeLayout { data.append(powerOffTimeout.rawValue) }
+        if includeLayout { data.append(layout.rawValue | (hideBattery ? 4 : 0)) }
         return data
     }
 
@@ -103,6 +119,7 @@ struct CharmDeviceInfo {
     let settings: StickSettings
     let supportsCustomSettings: Bool
     let supportsPowerOff: Bool
+    let supportsDisplayLayout: Bool
     var talkMode: TalkMode { settings.mode }
     var powerSaving: Bool { settings.timeout != .never }
     let recordings: UInt32
@@ -110,10 +127,13 @@ struct CharmDeviceInfo {
     let batteryPercent: Int?
     let avatarChecksum: UInt16?
 
-    init?(_ data: Data) {
+    init?(_ data: Data, includesLayout: Bool = false) {
         let bytes = Array(data)
         guard [13, 16, 17, 18, 20].contains(bytes.count),
-              let mode = TalkMode(rawValue: bytes[3]), bytes[4] <= 1 else { return nil }
+              let mode = TalkMode(rawValue: includesLayout ? bytes[3] & 3 : bytes[3]), bytes[4] <= 1,
+              !includesLayout || (bytes.count == 20 && bytes[3] & 0xe0 == 0),
+              let layout = StickSettings.DisplayLayout(rawValue: includesLayout ? bytes[3] >> 2 & 3 : 0) else { return nil }
+        supportsDisplayLayout = includesLayout
         supportsCustomSettings = bytes.count >= 16
         supportsPowerOff = bytes.count >= 18
         if supportsCustomSettings {
@@ -122,7 +142,8 @@ struct CharmDeviceInfo {
             let powerOffValue = supportsPowerOff ? bytes[17] : 0
             guard let powerOff = StickSettings.PowerOffTimeout(rawValue: powerOffValue) else { return nil }
             settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout,
-                                     flags: bytes[15], powerOffTimeout: powerOff)
+                                     flags: bytes[15], powerOffTimeout: powerOff, layout: layout,
+                                     hideBattery: includesLayout && bytes[3] & 0x10 != 0)
         } else {
             settings = .legacy(mode: mode, saving: bytes[4] == 1)
         }

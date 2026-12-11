@@ -5,6 +5,13 @@ constexpr auto legacy = DeviceSettings::fromLegacy(2, true);
 constexpr auto alwaysOn = DeviceSettings::fromLegacy(0, false);
 constexpr DeviceSettings custom{1, 180, 1, ledListening | ledLowBattery, 1};
 int main() {
+    constexpr DeviceSettings display{2, 180, 4, animation, 3, DisplayLayout::Minimal, true};
+    constexpr auto restored = DeviceSettings::decode(display.encode());
+    static_assert(restored.valid() && restored.encode() == display.encode(), "Display options round-trip");
+    static_assert(restored.talkMode == 2 && restored.layout == DisplayLayout::Minimal && restored.hideBattery,
+                  "Display options preserve talk mode");
+    static_assert(legacy.layout == DisplayLayout::Focus && !legacy.hideBattery, "Legacy display defaults");
+    static_assert(!DeviceSettings{0, 65, 0, 0, 0, DisplayLayout(3)}.valid(), "Unknown layout");
     assert(legacy.valid() && legacy.screenBrightness(14999) == 65);
     assert(legacy.screenBrightness(15000) == 16 && legacy.screenBrightness(30000) == 0);
     assert(alwaysOn.screenBrightness(UINT32_MAX) == 100);

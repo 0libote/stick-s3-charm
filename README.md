@@ -82,6 +82,7 @@ Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Record
 
 - **Talk mode** controls the blue button. **Push to talk** records while held. **Toggle** starts on one tap and stops on the next. **Both** supports a quick tap to toggle and a hold to record until release. The Stick remembers the setting across restarts.
 - **Auto power off** shuts down the Stick after a chosen idle time, once recording and transfer are done. It defaults to Never. Press the side power button to turn it back on.
+- **Appearance → Display preview** lets you try Focus, Classic, and Minimal layouts, preview recording and transfer states, and choose when to show the battery percentage. Apply layout changes on a connected Stick running firmware 1.5.0 or later. Use **Avatars** to choose or draw the face.
 - **Display** lets you choose brightness, screen timeout, and whether the face animates. The backlight dims halfway to the selected timeout. The blue button wakes the screen and Bluetooth stays active.
 - **Green status light** can turn on while listening, sending to the phone, connected, or at 20% battery or less. You can combine conditions or leave all off. The Stick’s power controller handles the download-mode blink.
 - The Stick stores these choices across reboots. Firmware 1.2.0 adds the display and light controls. Older firmware still shows the Power saving switch.

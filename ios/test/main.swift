@@ -46,6 +46,17 @@ let avatarInfo = CharmDeviceInfo(Data(batteryReport + [62, 3, 0xfa, 0xd4]))!
 precondition(avatarInfo.supportsPowerOff && avatarInfo.batteryPercent == 62 && avatarInfo.avatarChecksum == 0xd4fa)
 
 // The firmware test encodes this wire vector. Split it across reads to check decoder state.
+var displayReport = batteryReport + [62, 3, 0xfa, 0xd4]
+displayReport[3] = 1 | (2 << 2) | 0x10
+let displayInfo = CharmDeviceInfo(Data(displayReport), includesLayout: true)!
+precondition(displayInfo.supportsDisplayLayout && !avatarInfo.supportsDisplayLayout)
+precondition(displayInfo.settings.layout == .minimal && displayInfo.settings.hideBattery)
+precondition(displayInfo.settings.command(includePowerOff: true, includeLayout: true) == Data([1, 180, 4, 2, 3, 6]))
+precondition(displayInfo.settings.command(includePowerOff: true) == Data([1, 180, 4, 2, 3]))
+precondition(CharmDeviceInfo(Data(displayReport)) == nil)
+displayReport[3] = 1 | (3 << 2)
+precondition(CharmDeviceInfo(Data(displayReport), includesLayout: true) == nil)
+
 let encodedAudio = Data([0x70, 0x7f, 0x7f, 0x5f, 0x0a])
 var audioDecoder = StickAudioDecoder(format: .imaAdpcm)
 let firstAudio = audioDecoder.decode(encodedAudio.prefix(2))
