@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    name: Stick S3 firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run firmware host tests
+        run: bash scripts/test-firmware.sh
+      - name: Install PlatformIO Core
+        run: |
+          python3 -m venv "$RUNNER_TEMP/platformio"
+          "$RUNNER_TEMP/platformio/bin/python" -m pip install -r firmware/requirements-build.txt
+          echo "$RUNNER_TEMP/platformio/bin" >> "$GITHUB_PATH"
+      - name: Build firmware
+        run: pio run -d firmware
+      - name: Build and package Bluetooth update with a disposable key
+        run: |
+          signing_key="$RUNNER_TEMP/stick-signing.pem"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$signing_key"
+          {
+            printf 'constexpr char firmwareUpdatePublicKey[] = R"PEM(\n'
+            openssl pkey -in "$signing_key" -pubout
+            printf ')PEM";\n'
+          } > firmware/src/firmware_update_key.h
+
+          pio run -d firmware -t clean
+          pio run -d firmware
+          python3 firmware/tools/package_update.py \
+            firmware/.pio/build/m5stack-sticks3/firmware.bin 255.0.0 \
+            "$signing_key" "$RUNNER_TEMP/stick-s3.charmfw"
+
+  ios:
+    name: Charm Link for iOS
+    runs-on: macos-26
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Swift host tests
+        run: bash scripts/test-ios.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build unsigned iOS app
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project CharmLink.xcodeproj -scheme CharmLink \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+
+  bridge:
+    name: Bridges and website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: self-hosted/package-lock.json
+      - name: Test self-hosted bridge
+        working-directory: self-hosted
+        run: |
+          npm ci
+          npm test
+      - name: Check hosted bridge syntax
+        run: node --check hosted-bridge/worker.mjs
+      - name: Check website deployment bundle
+        working-directory: website
+        run: ../self-hosted/node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/website"

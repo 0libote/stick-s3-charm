@@ -8,9 +8,12 @@ The Stick shows a Ready face and battery percentage. Charm Link receives audio o
 
 ## Firmware
 
-Install PlatformIO Core, then build from the repository root.
+From the repository root, install the same PlatformIO Core version used in CI into a virtual environment and build.
 
 ```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r firmware/requirements-build.txt
 pio run -d firmware
 ```
 
@@ -91,16 +94,21 @@ The battery reading is a filtered voltage estimate. The Stick samples between re
 
 The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. Firmware 1.2.3 also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript.
 
-To check settings and audio compatibility on a Mac from the repository root:
+## Development checks
+
+GitHub Actions checks pull requests and pushes to `main`. It builds the Stick S3 firmware, packages a Bluetooth update with a disposable key, and builds the standard Charm Link iOS app without code signing. The bridge job runs the self-hosted integration test, checks hosted Worker syntax, and dry-runs the website bundle.
+
+Run the host tests and bridge checks from the repository root with Clang, Swift, and Node.js 24 installed:
 
 ```sh
-clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/device_settings.cpp -o /tmp/charm-settings-fw-test
-/tmp/charm-settings-fw-test
-clang++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/src firmware/test/ima_adpcm.cpp -o /tmp/charm-adpcm-test
-/tmp/charm-adpcm-test
-swiftc ios/CharmLink/StickSettings.swift ios/CharmLink/CharmAvatar.swift ios/CharmLink/StickAudio.swift ios/test/main.swift -o /tmp/charm-settings-ios-test
-/tmp/charm-settings-ios-test
+bash scripts/test-firmware.sh
+bash scripts/test-ios.sh
+npm ci --prefix self-hosted
+npm test --prefix self-hosted
+node --check hosted-bridge/worker.mjs
 ```
+
+Use an iPhone and a Stick S3 to verify pairing, recording, Bluetooth firmware installation, and reconnect. Follow the [private Dot bridge setup](self-hosted/README.md) for a live delivery check.
 
 ## Avatars
 
