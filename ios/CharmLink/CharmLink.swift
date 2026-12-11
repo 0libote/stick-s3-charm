@@ -13,6 +13,23 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private let clipDataID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A05")
     private let settingsID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A06")
     private let deviceInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A07")
+    private let firmwareUpdateID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A08")
+    @Published private(set) var firmwareUpdateAvailable = false
+    @Published private(set) var firmwareUpdateStatus: String?
+    @Published private(set) var firmwareUpdateProgress: Double?
+    @Published private(set) var updatingFirmware = false
+    private var firmwareControl: CBCharacteristic?
+    private var firmwarePayload = Data()
+    private var firmwareOffset = 0
+    private var firmwareTimeout: DispatchWorkItem?
+    private var firmwareDownload: Task<Void, Never>?
+    private var firmwareLinkRestarted = false
+    private var previousIdleTimerSetting: Bool?
+    private var firmwareTarget: (id: UUID, version: Version)?
+    private enum FirmwarePhase {
+        case downloading, starting, receiving, committing, rebooting
+    }
+    private var firmwarePhase: FirmwarePhase?
     private var settingsControl: CBCharacteristic?
     private var dedicatedSettingsControl: CBCharacteristic?
     private var pendingDeviceInfo: Set<CBUUID> = []
@@ -125,6 +142,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             if let peripheral { central.cancelPeripheralConnection(peripheral) }
         }
         peripheral = nil
+        if firmwarePhase == .rebooting {
+            finishFirmwareUpdate("Reconnect to confirm the installed firmware version.")
+        }
         clearLink()
         status = "Disconnected"
     }
@@ -162,7 +182,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func syncAvatarIfNeeded() {
-        guard connected, let peripheral, let settingsControl, let current = deviceInfo?.avatarChecksum,
+        guard !updatingFirmware, connected, let peripheral, let settingsControl, let current = deviceInfo?.avatarChecksum,
               pendingAvatarChecksum == nil, expectedSettings == nil, !avatarNeedsRetry else { return }
         let packet = selectedAvatar?.packet ?? CharmAvatar.classicPacket
         let checksum = CharmAvatar.checksum(packet)
@@ -186,7 +206,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     func setDeviceSettings(_ settings: StickSettings) {
-        guard let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
+        guard !updatingFirmware, let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
               deviceInfo.settings != settings, pendingAvatarChecksum == nil else { return }
         expectedSettings = settings
         settingsStatus = "Applying on Stick…"
@@ -210,6 +230,13 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func clearLink() {
+        firmwareControl = nil
+        firmwareUpdateAvailable = false
+        if firmwarePhase == .rebooting {
+            firmwareLinkRestarted = true
+        } else if updatingFirmware {
+            finishFirmwareUpdate("Stick disconnected. Reconnect and check its installed version before retrying.")
+        }
         avatarTimeout?.cancel()
         avatarTimeout = nil
         pendingAvatarChecksum = nil
@@ -388,6 +415,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
                 peripheral.setNotifyValue(true, for: data)
             }
         }
+        firmwareControl = service.characteristics?.first {
+            $0.uuid == firmwareUpdateID && $0.properties.contains([.read, .write])
+        }
+        firmwareUpdateAvailable = firmwareControl != nil
         dedicatedSettingsControl = service.characteristics?.first(where: { $0.uuid == settingsID })
         let infoChannels = (service.characteristics ?? []).filter {
             $0.uuid == compatibilitySettingsID || ($0.uuid == deviceInfoID && dedicatedSettingsControl != nil)
@@ -438,6 +469,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic == firmwareControl {
+            receiveFirmwareStatus(characteristic, error: error)
+            return
+        }
         if characteristic.uuid == deviceInfoID || characteristic.uuid == compatibilitySettingsID {
             pendingDeviceInfo.remove(characteristic.uuid)
             guard error == nil, let data = characteristic.value, let info = CharmDeviceInfo(data) else {
@@ -453,6 +488,14 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             }
             deviceInfoStatus = nil
             deviceInfo = info
+            if firmwarePhase == .rebooting, firmwareLinkRestarted, let target = firmwareTarget,
+               peripheral.identifier == target.id {
+                if info.version == target.version {
+                    finishFirmwareUpdate("Stick firmware \(target.version) installed.")
+                } else {
+                    finishFirmwareUpdate("The Stick restarted with firmware \(info.version). Try installing the update again.")
+                }
+            }
             requestWidebandIfReady()
             if let expectedSettings, info.settings == expectedSettings {
                 finishSettings(nil)
@@ -479,6 +522,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic == firmwareControl {
+            advanceFirmwareUpdate(peripheral, characteristic: characteristic, error: error)
+            return
+        }
         if characteristic.uuid == settingsID || characteristic.uuid == compatibilitySettingsID {
             if error != nil {
                 if pendingAvatarChecksum != nil {
@@ -500,8 +547,149 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         }
     }
 
+    func installFirmware(_ version: Version) {
+        guard !updatingFirmware, connected, let peripheral, firmwareControl != nil,
+              let installed = deviceInfo?.version, installed < version else { return }
+        guard transfer == nil, !applyingSettings else {
+            firmwareUpdateStatus = "Wait for the current Stick operation to finish, then retry."
+            return
+        }
+        firmwareTarget = (peripheral.identifier, version)
+        firmwarePhase = .downloading
+        updatingFirmware = true
+        firmwareUpdateStatus = "Downloading firmware…"
+        firmwareDownload = Task { @MainActor [weak self] in
+            do {
+                let image = try await StickFirmware.download(version: version)
+                try Task.checkCancellation()
+                self?.startFirmwareTransfer(image)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.finishFirmwareUpdate("Couldn’t download the firmware release. Try again.")
+            }
+        }
+    }
+
+    private func startFirmwareTransfer(_ image: StickFirmware) {
+        guard firmwarePhase == .downloading, connected, let peripheral,
+              peripheral.identifier == firmwareTarget?.id, let firmwareControl, transfer == nil else {
+            finishFirmwareUpdate("The Stick is busy or disconnected. Reconnect and try again.")
+            return
+        }
+        previousIdleTimerSetting = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        firmwarePayload = image.payload
+        firmwareOffset = 0
+        firmwarePhase = .starting
+        firmwareUpdateStatus = "Preparing Stick…"
+        var packet = Data([1])
+        packet.append(image.metadata)
+        peripheral.writeValue(packet, for: firmwareControl, type: .withResponse)
+        armFirmwareTimeout()
+    }
+
+    private func advanceFirmwareUpdate(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?) {
+        guard let firmwarePhase, firmwarePhase != .downloading, firmwarePhase != .rebooting else { return }
+        guard error == nil else {
+            interruptFirmwareUpdate("Bluetooth couldn’t send the firmware. Reconnect and try again.")
+            return
+        }
+        armFirmwareTimeout()
+        if firmwarePhase == .receiving {
+            firmwareUpdateProgress = Double(firmwareOffset) / Double(firmwarePayload.count)
+            sendFirmwareChunk(peripheral, characteristic: characteristic)
+        } else {
+            peripheral.readValue(for: characteristic)
+        }
+    }
+
+    private func receiveFirmwareStatus(_ characteristic: CBCharacteristic, error: Error?) {
+        guard let peripheral, let phase = firmwarePhase, phase == .starting || phase == .committing else { return }
+        guard error == nil, let value = characteristic.value, value.count == 1, let state = value.first else {
+            interruptFirmwareUpdate("Couldn’t read the Stick’s update status. Check its installed version after reconnecting.")
+            return
+        }
+        switch (phase, state) {
+        case (.starting, 1):
+            firmwarePhase = .receiving
+            firmwareUpdateStatus = "Sending firmware. Keep Charm Link open and near the Stick."
+            firmwareUpdateProgress = 0
+            armFirmwareTimeout()
+            sendFirmwareChunk(peripheral, characteristic: characteristic)
+        case (.committing, 2):
+            firmwarePhase = .rebooting
+            firmwarePayload = Data()
+            firmwareUpdateProgress = nil
+            firmwareUpdateStatus = "Waiting for the Stick to restart…"
+            armFirmwareTimeout()
+        case (.starting, 4):
+            finishFirmwareUpdate("The Stick is busy. Finish recording and try again.")
+        case (.starting, 5):
+            finishFirmwareUpdate("Charge the Stick to at least 40% and try again.")
+        default:
+            interruptFirmwareUpdate("The Stick rejected the update. Check its installed version and try again.")
+        }
+    }
+
+    private func sendFirmwareChunk(_ peripheral: CBPeripheral, characteristic: CBCharacteristic) {
+        if firmwareOffset == firmwarePayload.count {
+            firmwarePhase = .committing
+            firmwareUpdateStatus = "Verifying firmware on the Stick…"
+            peripheral.writeValue(Data([3]), for: characteristic, type: .withResponse)
+            return
+        }
+        let capacity = min(480, peripheral.maximumWriteValueLength(for: .withResponse)) - 5
+        guard capacity > 0 else {
+            interruptFirmwareUpdate("The Bluetooth connection can’t transfer firmware.")
+            return
+        }
+        let end = min(firmwareOffset + capacity, firmwarePayload.count)
+        var packet = Data([2])
+        packet.appendLittleEndian(UInt32(firmwareOffset))
+        packet.append(firmwarePayload[firmwareOffset..<end])
+        firmwareOffset = end
+        peripheral.writeValue(packet, for: characteristic, type: .withResponse)
+    }
+
+    private func armFirmwareTimeout() {
+        firmwareTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if self.firmwarePhase == .rebooting {
+                self.finishFirmwareUpdate("Couldn’t confirm the installed version. Reconnect and check the Stick firmware version.")
+            } else {
+                self.interruptFirmwareUpdate("The firmware update timed out. Check the installed version after reconnecting.")
+            }
+        }
+        firmwareTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + (firmwarePhase == .rebooting ? 60 : 20), execute: timeout)
+    }
+
+    private func interruptFirmwareUpdate(_ message: String) {
+        if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        finishFirmwareUpdate(message)
+    }
+
+    private func finishFirmwareUpdate(_ message: String) {
+        if let previousIdleTimerSetting {
+            UIApplication.shared.isIdleTimerDisabled = previousIdleTimerSetting
+            self.previousIdleTimerSetting = nil
+        }
+        firmwareTimeout?.cancel()
+        firmwareTimeout = nil
+        firmwareDownload?.cancel()
+        firmwareDownload = nil
+        firmwareTarget = nil
+        firmwareLinkRestarted = false
+        firmwarePhase = nil
+        firmwarePayload = Data()
+        firmwareUpdateProgress = nil
+        updatingFirmware = false
+        firmwareUpdateStatus = message
+    }
+
     private func requestWidebandIfReady() {
-        guard !requestedWideband, transfer == nil, let peripheral, let clipData,
+        guard !updatingFirmware, !requestedWideband, transfer == nil, let peripheral, let clipData,
               let deviceInfo, deviceInfo.version >= Version(components: [1, 4, 0]) else { return }
         requestedWideband = true
         requestingWideband = true

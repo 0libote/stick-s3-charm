@@ -10,6 +10,7 @@
 #include "battery_estimate.h"
 #include "avatar.h"
 #include "ima_adpcm.h"
+#include "firmware_update.h"
 #include <Preferences.h>
 
 namespace {
@@ -20,6 +21,7 @@ constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
+constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr uint8_t firmwareVersion[] = {1, 4, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
@@ -102,12 +104,42 @@ size_t bleBytesServed = 0;
 uint32_t bleBytesNotified = 0;
 uint32_t clipActivityAt = 0;
 
+charm::FirmwareUpdate firmwareUpdate(firmwareVersion);
+std::mutex firmwareUpdateMutex;
+
+class FirmwareUpdateCallbacks : public BLECharacteristicCallbacks {
+    void onRead(BLECharacteristic *characteristic) override {
+        std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
+        uint8_t status = firmwareUpdate.status();
+        characteristic->setValue(&status, 1);
+    }
+
+    void onWrite(BLECharacteristic *characteristic) override {
+        const auto bytes = characteristic->getValue();
+        std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
+        if (!linked) return;
+        bool idle = audioState == AudioState::Idle && !sendingClip && !usbRecording &&
+            !holdingForAudio && !M5.BtnA.isPressed() && !M5.BtnB.isPressed();
+        {
+            std::lock_guard<std::mutex> clipLock(clipMutex);
+            idle &= !(streamState == 1 && bleBytesServed < publishedClipBytes &&
+                millis() - clipActivityAt < transferIdleMs);
+        }
+        firmwareUpdate.write(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), idle, batteryPercent);
+    }
+};
+FirmwareUpdateCallbacks firmwareUpdateCallbacks;
+
 class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
 
     void onDisconnect(BLEServer *) override {
         widebandRequested = false;
         linked = false;
+        {
+            std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
+            firmwareUpdate.disconnected();
+        }
         restartAdvertising = true;
     }
 };
@@ -513,7 +545,7 @@ void setup() {
         deviceSettings = saved.valid() ? saved : legacy;
     }
     M5.Display.setBrightness(deviceSettings.brightness);
-    frame.createSprite(M5.Display.width(), M5.Display.height());
+    const bool displayReady = frame.createSprite(M5.Display.width(), M5.Display.height()) != nullptr;
 
     BLEDevice::init("Charm");
     BLEDevice::setMTU(512);
@@ -548,12 +580,27 @@ void setup() {
     deviceInfoCharacteristic = service->createCharacteristic(
         deviceInfoId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
     deviceInfoCharacteristic->addDescriptor(new BLE2902());
+    if (firmwareUpdate.available()) {
+        auto *update = service->createCharacteristic(firmwareUpdateId,
+            BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
+        update->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
+        update->setCallbacks(&firmwareUpdateCallbacks);
+    }
     publishDeviceInfo();
     service->start();
 
     auto *advertising = BLEDevice::getAdvertising();
     advertising->addServiceUUID(serviceId);
     advertising->setScanResponse(true);
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        if (displayReady && M5.getBoard() == m5::board_t::board_M5StickS3 && service->getHandle() != 0xffff) {
+            esp_ota_mark_app_valid_cancel_rollback();
+        } else {
+            esp_ota_mark_app_invalid_rollback_and_reboot();
+        }
+    }
     advertising->start();
 }
 
@@ -586,10 +633,18 @@ void pumpClipNotifications(uint32_t now) {
 }
 
 void loop() {
-    M5.update();
     if (restartAdvertising.exchange(false)) BLEDevice::startAdvertising();
+    std::unique_lock<std::mutex> updateLock(firmwareUpdateMutex);
+    M5.update();
 
     const uint32_t now = millis();
+    static uint32_t lastActivity = now;
+    if (firmwareUpdate.tick(linked, now)) {
+        lastActivity = now;
+        updateLock.unlock();
+        delay(10);
+        return;
+    }
     updateAudio(now);
     pumpClipNotifications(now);
     updateUsb(now);
@@ -641,7 +696,6 @@ void loop() {
         }
     }
 
-    static uint32_t lastActivity = now;
     if (buttonActivity || settingsChanged || transferring || audioState != AudioState::Idle ||
         now - audioStateSince < sentDisplayMs) {
         lastActivity = now;
@@ -686,5 +740,6 @@ void loop() {
         lastFrame = now;
         drawFace(now);
     }
+    updateLock.unlock();
     delay(idle ? 20 : audioState == AudioState::Idle && !transferring ? 12 : 5);
 }

@@ -4,6 +4,7 @@ private struct CharmVersions: Decodable {
     let app: Version
     let firmware: Version
     let bridge: Version
+    var firmwareOTA: Version? = nil
 
     static let bundled = Self(app: Version("1.3.0")!, firmware: Version("1.3.0")!, bridge: Version("1.1.0")!)
     static let source = URL(string: "https://raw.githubusercontent.com/0libote/stick-s3-charm/main/versions.json")!
@@ -168,6 +169,23 @@ struct CharmSettingsView: View {
                                unavailable: bridgeStatus ?? (delivery.deviceID == nil ? "Unpaired" : "Not checked"))
                     Button(checking ? "Checking…" : "Check for updates") { Task { await checkVersions() } }
                         .disabled(checking)
+                    if let available = latest.firmwareOTA, available == latest.firmware,
+                       let installed = charm.deviceInfo?.version, installed < available {
+                        if charm.firmwareUpdateAvailable {
+                            Button("Install firmware \(available)") { charm.installFirmware(available) }
+                                .disabled(charm.updatingFirmware || charm.applyingSettings)
+                        } else if charm.connected {
+                            Text("Install OTA-capable firmware over USB to enable Bluetooth updates.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let progress = charm.firmwareUpdateProgress {
+                        ProgressView(value: progress)
+                            .accessibilityLabel("Firmware transfer")
+                    }
+                    if let status = charm.firmwareUpdateStatus {
+                        Text(status).foregroundStyle(.secondary)
+                    }
                     if let updateStatus { Text(updateStatus).foregroundStyle(.secondary) }
                     Link("Installation instructions", destination: URL(string: "https://github.com/0libote/stick-s3-charm#readme")!)
                 }

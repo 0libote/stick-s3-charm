@@ -21,6 +21,32 @@ pio device list
 pio run -d firmware -t upload --upload-port /dev/cu.usbmodemYOURPORT
 ```
 
+### Publishing Bluetooth firmware updates
+
+Use one maintainer-controlled P-256 signing key for the initial USB build and its subsequent updates. Keep the private key outside the checkout. Before building, create the ignored public-key header from its PEM public key:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out /secure/path/stick-signing.pem
+{
+  printf 'constexpr char firmwareUpdatePublicKey[] = R"PEM(\n'
+  openssl pkey -in /secure/path/stick-signing.pem -pubout
+  printf ')PEM";\n'
+} > firmware/src/firmware_update_key.h
+```
+
+Generate the key once. Use the same public-key header for later builds. Builds without the header do not expose Bluetooth firmware installation. USB-flash the first build with the public key and the project’s default two-slot partition table.
+
+For each update, set `firmwareVersion` in [main.cpp](firmware/src/main.cpp), build with PlatformIO, and sign the application image with the matching version. For example:
+
+```sh
+pio run -d firmware
+python3 firmware/tools/package_update.py \
+  firmware/.pio/build/m5stack-sticks3/firmware.bin 1.4.1 \
+  /secure/path/stick-signing.pem /tmp/stick-s3.charmfw
+```
+
+Attach `stick-s3.charmfw` to the GitHub release tagged `firmware-v1.4.1`. Once the asset is available, set both `firmware` and `firmwareOTA` to `"1.4.1"` in [versions.json](versions.json). On a physical Stick, verify that the phone reconnects and reports the new version, an interrupted transfer leaves the old version bootable, and the USB recovery path works.
+
 The hardware and download procedure are documented by [M5Stack](https://docs.m5stack.com/en/arduino/m5sticks3/program).
 
 ## iPhone controller
@@ -56,7 +82,7 @@ Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Record
 - **Display** lets you choose brightness, screen timeout, and whether the face animates. The backlight dims halfway to the selected timeout. The blue button wakes the screen and Bluetooth stays active.
 - **Green status light** can turn on while listening, sending to the phone, connected, or at 20% battery or less. You can combine conditions or leave all off. The Stick’s power controller handles the download-mode blink.
 - The Stick stores these choices across reboots. Firmware 1.2.0 adds the display and light controls. Older firmware still shows the Power saving switch.
-- **Software versions** compares the installed app, connected firmware, and paired bridge with the versions published in [versions.json](versions.json). **Check for updates** fetches that file and reads the bridge version using the phone’s existing credentials. If the repository is unavailable, the app shows the versions bundled with that build. Older firmware and bridges may show **Version unavailable**. Installation uses Xcode, PlatformIO, and the bridge’s existing deployment instructions.
+- **Software versions** compares the installed app, connected firmware, and paired bridge with the versions published in [versions.json](versions.json). **Check for updates** fetches that file and reads the bridge version using the phone’s existing credentials. If the repository is unavailable, the app shows the versions bundled with that build. Older firmware and bridges may show **Version unavailable**. When a signed firmware release is available and the Stick supports Bluetooth updates, the app offers **Install firmware** here. Charge the Stick to at least 40%, finish recording, and keep Charm Link open nearby until it confirms the new version. A Stick running older firmware needs one USB flash to enable this feature. App and bridge installation still use Xcode and the bridge’s deployment instructions.
 - **Diagnostics** keeps the last 100 timestamped stages on the phone and shows recording and audio-error counters since the Stick booted. Use **Share diagnostics** to export a report. It contains no transcripts, audio, or credentials.
 
 When publishing an update, keep the component’s reported version, the iOS bundled baseline, and `versions.json` in sync.

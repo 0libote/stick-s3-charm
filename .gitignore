@@ -1,3 +1,5 @@
 .pio/
 *.xcodeproj/
 DerivedData/
+
+firmware/src/firmware_update_key.h
