@@ -1,5 +1,7 @@
 # Stick S3 Charm
 
+[Project website](https://stick-s3-charm.0liman.workers.dev/)
+
 A pocket companion inspired by Muse Charm, built with M5Stack Stick S3 firmware and a native iPhone controller called Charm Link.
 
 The Stick shows a Ready face and battery percentage. Charm Link receives audio over Bluetooth and transcribes it on the iPhone while you speak.

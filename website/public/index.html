@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn an M5Stack StickS3 into a pocket voice companion with open-source firmware and Charm Link for iPhone.">
+  <meta name="theme-color" content="#edf2f6">
+  <title>Stick S3 Charm — A pocket voice companion</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap top">
+    <a class="brand" href="/" aria-label="Stick S3 Charm home"><span class="mark" aria-hidden="true"></span>Stick S3 Charm</a>
+    <nav aria-label="Main navigation">
+      <a href="#setup">Setup</a>
+      <a href="https://github.com/0libote/stick-s3-charm">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline">A pocket voice<br class="wide"> companion.</h1>
+        <p>Hold the blue button, say what’s on your mind, and read it on your iPhone. Build your own with an M5Stack StickS3 and Charm Link.</p>
+        <a class="button" href="#setup">Build your Charm <span aria-hidden="true">↓</span></a>
+      </div>
+      <figure class="hardware">
+        <img src="/stick-s3.webp" alt="M5Stack StickS3 with its blue recording button below the screen" fetchpriority="high">
+        <figcaption><a href="https://docs.m5stack.com/en/core/StickS3">M5Stack StickS3</a></figcaption>
+      </figure>
+    </section>
+    <section class="flow" aria-labelledby="flow-title">
+      <h2 id="flow-title">From voice to text</h2>
+      <ol class="steps">
+        <li><h3>Press</h3><p>Hold the blue button until the Stick says Listening.</p></li>
+        <li><h3>Speak</h3><p>The Stick streams audio over Bluetooth and Charm Link transcribes it as you speak.</p></li>
+        <li><h3>Release</h3><p>Copy the finished text or send it through the iOS share sheet.</p></li>
+      </ol>
+    </section>
+    <section id="setup" class="setup" aria-labelledby="setup-title">
+      <div>
+        <h2 id="setup-title">Build your Charm</h2>
+        <p>You’ll need an M5Stack StickS3, an iPhone running iOS 17 or later, and a Mac with Xcode. Charm Link is available as a development build.</p>
+      </div>
+      <ol class="guides">
+        <li><a href="https://github.com/0libote/stick-s3-charm#firmware">Flash the Stick with PlatformIO <span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/0libote/stick-s3-charm#iphone-controller">Build Charm Link in Xcode <span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/0libote/stick-s3-charm#first-recording">Pair and make your first recording <span aria-hidden="true">↗</span></a></li>
+      </ol>
+    </section>
+    <aside class="extras" aria-label="More ways to use Charm">
+      <div><h3>Give it a face</h3><p>Choose a pixel avatar or draw your own in Charm Link.</p><a href="https://github.com/0libote/stick-s3-charm#avatars">Explore avatars ↗</a></div>
+      <div><h3>Send it to a Dot</h3><p>Use the optional self-hosted bridge to send transcripts to an existing Dot.</p><a href="https://github.com/0libote/stick-s3-charm/tree/main/self-hosted">Read the bridge guide ↗</a></div>
+    </aside>
+  </main>
+  <footer class="wrap footer"><span>Stick S3 Charm</span><a href="https://github.com/0libote/stick-s3-charm/blob/main/LICENSE">MIT license ↗</a></footer>
+</body>
+</html>
