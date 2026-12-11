@@ -24,24 +24,6 @@ MCP Events supports subscriptions with dots, subject to account and workspace co
 2. **Check subscription.** For a future authorized attempt, record the UTC timestamp, selected Dot and workspace, task-service correlation ID if available, and whether a task appears. Correlate those with the bridge RPC response and stage logs. The local Worker source has stage-only diagnostics for receipt, validation, callback verification, storage, and unsubscribe completion. These diagnostics have not been deployed. A `callback_verification_failed` stage indicates bridge rejection. A `subscribe_completed` stage followed by `unsubscribe_completed` with no task would point to a rollback after the bridge accepted the subscription. If diagnostics stop at a database stage, check the matching Worker error. Keep payloads, callback URLs, and credentials out of logs.
 3. **Test delivery.** Once both the task and active subscription are visible, use a harmless typed phrase and ask the Dot to acknowledge it in the subscribed chat. Record callback acceptance and the Dot’s acknowledgement separately. Verify the self-hosted iPhone handoff separately. Mood and notification updates from the Dot remain design ideas.
 
-## Mac bench tools
-
-Install pyserial in a Python 3.11 or later virtual environment, along with FFmpeg and whisper.cpp. Download a model from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main), then run the USB relay with the Stick's serial port. Disconnect the iPhone from the Stick to use the five-second offline USB capture mode.
-
-```sh
-brew install ffmpeg whisper.cpp
-python3 -m venv .venv
-.venv/bin/pip install -r mac/requirements.txt
-.venv/bin/python mac/charm_relay.py --port /dev/cu.usbmodemYOURPORT --model /path/to/ggml-base.en-q5_1.bin
-```
-
-The relay prints each recognized clip and deletes its temporary audio files. Add `--once` to exit after one recording. Leave the serial port free while flashing firmware.
-
-The [local MCP Events prototype](../mac/charm_events.py) runs on loopback and uses distinct `CHARM_MCP_TOKEN` and `CHARM_INGEST_TOKEN` values from the environment. Supply a private database path with `--database`. The relay's optional `--publish` posts the transcript to the local bridge. The bridge accepts that request only when a verified subscription exists. A successful callback acknowledges receipt and ChatGPT processes the event asynchronously.
-
-This local prototype has been exercised with a simulated callback. Its bearer token is for local clients. The separate Sites-hosted bridge uses Sites identity and is the private beta path described above.
-
-
 ## Private hosted test
 
 The [hosted bridge source](../hosted-bridge/worker.mjs) targets a private ChatGPT Site with MCP enabled and a D1 binding named `DB`. Package it as `dist/server/index.js` and include the supplied Drizzle migration. Sites provides the authenticated owner identity. The bridge uses that identity to scope subscriptions and the test form, and accepts callback URLs on OpenAI-operated domains.
