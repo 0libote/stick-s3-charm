@@ -55,6 +55,13 @@ precondition(displayInfo.settings.layout == .minimal && displayInfo.settings.hid
 precondition(displayInfo.settings.command(includePowerOff: true, includeLayout: true) == Data([1, 180, 4, 2, 3, 6]))
 precondition(displayInfo.settings.command(includePowerOff: true) == Data([1, 180, 4, 2, 3]))
 precondition(CharmDeviceInfo(Data(displayReport)) == nil)
+displayReport[3] |= 0x20
+precondition(CharmDeviceInfo(Data(displayReport), includesLayout: true) == nil)
+displayReport[1] = 7
+let standby = CharmDeviceInfo(Data(displayReport), includesLayout: true)!
+precondition(standby.supportsStandby && standby.settings.keepConnected && standby.settings.hideBattery)
+precondition(standby.settings.command(includePowerOff: true, includeLayout: true) == Data([1, 180, 4, 2, 3, 14]))
+precondition(!displayInfo.supportsStandby && !displayInfo.settings.keepConnected)
 displayReport[3] = 1 | (3 << 2)
 precondition(CharmDeviceInfo(Data(displayReport), includesLayout: true) == nil)
 

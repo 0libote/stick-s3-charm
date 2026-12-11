@@ -90,6 +90,7 @@ struct StickSettings: Equatable {
     var powerOffTimeout: PowerOffTimeout = .never
     var layout: DisplayLayout = .focus
     var hideBattery = false
+    var keepConnected = false
 
     var animates: Bool {
         get { flags & 1 != 0 }
@@ -99,7 +100,7 @@ struct StickSettings: Equatable {
     func command(includePowerOff: Bool, includeLayout: Bool = false) -> Data {
         var data = Data([mode.rawValue, brightness, timeout.rawValue, flags])
         if includePowerOff || includeLayout { data.append(powerOffTimeout.rawValue) }
-        if includeLayout { data.append(layout.rawValue | (hideBattery ? 4 : 0)) }
+        if includeLayout { data.append(layout.rawValue | (hideBattery ? 4 : 0) | (keepConnected ? 8 : 0)) }
         return data
     }
 
@@ -120,6 +121,7 @@ struct CharmDeviceInfo {
     let supportsCustomSettings: Bool
     let supportsPowerOff: Bool
     let supportsDisplayLayout: Bool
+    var supportsStandby: Bool { supportsDisplayLayout && version >= Version(components: [1, 7, 0]) }
     var talkMode: TalkMode { settings.mode }
     var powerSaving: Bool { settings.timeout != .never }
     let recordings: UInt32
@@ -131,7 +133,7 @@ struct CharmDeviceInfo {
         let bytes = Array(data)
         guard [13, 16, 17, 18, 20].contains(bytes.count),
               let mode = TalkMode(rawValue: includesLayout ? bytes[3] & 3 : bytes[3]), bytes[4] <= 1,
-              !includesLayout || (bytes.count == 20 && bytes[3] & 0xe0 == 0),
+              !includesLayout || (bytes.count == 20 && bytes[3] & 0xc0 == 0),
               let layout = StickSettings.DisplayLayout(rawValue: includesLayout ? bytes[3] >> 2 & 3 : 0) else { return nil }
         supportsDisplayLayout = includesLayout
         supportsCustomSettings = bytes.count >= 16
@@ -143,13 +145,15 @@ struct CharmDeviceInfo {
             guard let powerOff = StickSettings.PowerOffTimeout(rawValue: powerOffValue) else { return nil }
             settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout,
                                      flags: bytes[15], powerOffTimeout: powerOff, layout: layout,
-                                     hideBattery: includesLayout && bytes[3] & 0x10 != 0)
+                                     hideBattery: includesLayout && bytes[3] & 0x10 != 0,
+                                     keepConnected: includesLayout && bytes[3] & 0x20 != 0)
         } else {
             settings = .legacy(mode: mode, saving: bytes[4] == 1)
         }
         batteryPercent = bytes.count >= 17 && bytes[16] <= 100 ? Int(bytes[16]) : nil
         avatarChecksum = bytes.count == 20 ? UInt16(bytes[18]) | (UInt16(bytes[19]) << 8) : nil
         version = Version(components: bytes.prefix(3).map(Int.init))
+        if settings.keepConnected && version < Version(components: [1, 7, 0]) { return nil }
         recordings = bytes[5..<9].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
         audioErrors = bytes[9..<13].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
     }

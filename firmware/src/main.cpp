@@ -5,6 +5,8 @@
 #include <M5Unified.h>
 #include <atomic>
 #include <esp_heap_caps.h>
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 #include <mutex>
 #include "device_settings.h"
 #include "battery_estimate.h"
@@ -25,7 +27,7 @@ constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
-constexpr uint8_t firmwareVersion[] = {1, 6, 0};
+constexpr uint8_t firmwareVersion[] = {1, 7, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -36,6 +38,13 @@ std::atomic<uint32_t> pendingSettings{noSettings};
 bool latchedRecording = false;
 bool recordingStopped = false;
 bool buttonAvailable = false;
+bool suppressWakePress = false;
+bool standbyTest = false;
+bool batteryOnly = false;
+RTC_DATA_ATTR bool timedTest = false;
+RTC_DATA_ATTR uint32_t standbyCount = 0;
+constexpr gpio_num_t wakeButton = GPIO_NUM_11;
+constexpr gpio_num_t backlightPin = GPIO_NUM_38;
 uint32_t recordings = 0;
 uint32_t audioErrors = 0;
 Preferences preferences;
@@ -177,10 +186,10 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
             pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff | preserveDisplay;
         } else if (bytes.size() >= 4 && bytes.size() <= 6) {
             const uint8_t display = bytes.size() == 6 ? uint8_t(bytes[5]) : 0;
-            if (display & ~7) return;
+            if (display & ~15) return;
             const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]),
                 uint8_t(bytes[3]), bytes.size() >= 5 ? uint8_t(bytes[4]) : uint8_t(0),
-                charm::DisplayLayout(display & 3), (display & 4) != 0};
+                charm::DisplayLayout(display & 3), (display & 4) != 0, (display & 8) != 0};
             if (settings.valid()) pendingSettings = settings.encode() | (bytes.size() == 4 ? preservePowerOff : 0)
                 | (bytes.size() < 6 ? preserveDisplay : 0);
         }
@@ -192,7 +201,7 @@ SettingsCallbacks settingsCallbacks;
 int sampleBattery() {
     rawBatteryPercent = M5.Power.getBatteryLevel();
     m5::M5PM1_Class::pwr_src_t source;
-    const bool batteryOnly = M5.getBoard() == m5::board_t::board_M5StickS3
+    batteryOnly = M5.getBoard() == m5::board_t::board_M5StickS3
         && M5.Power.M5pm1.getPowerSource(&source)
         && source == m5::M5PM1_Class::battery;
     return batteryEstimate.update(rawBatteryPercent, batteryOnly);
@@ -265,14 +274,18 @@ void updateUsb(uint32_t now) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
                 rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout,
                 static_cast<unsigned>(charm::avatarChecksum(avatar)),
                 static_cast<unsigned>(widebandRecording ? widebandSampleRate : legacySampleRate),
-                static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors));
+                static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors),
+                unsigned(batteryOnly), unsigned(!deviceSettings.keepConnected && deviceSettings.timeout),
+                unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()));
+        } else if (command == 'S') {
+            standbyTest = true;
         } else if (command == 'C') {
             if (!clipReadyForUsb) {
                 Serial.println("CHARM WAIT");
@@ -324,6 +337,11 @@ void announceAudio() {
 }
 
 void updateAudio(uint32_t now) {
+    // A held wake press must not start a toggle recording as the phone reconnects.
+    if (suppressWakePress) {
+        if (digitalRead(wakeButton) && !M5.BtnA.isPressed()) suppressWakePress = false;
+        return;
+    }
     if (M5.BtnA.wasPressed()) {
         pressedAt = now;
         std::lock_guard<std::mutex> lock(clipMutex);
@@ -612,15 +630,50 @@ void drawFace(uint32_t now) {
     }
     frame.pushSprite(0, 0);
 }
+
+void enterStandby(std::unique_lock<std::mutex> &lock, uint64_t timerUs, bool test) {
+    if (esp_sleep_enable_ext1_wakeup(1ULL << wakeButton, ESP_EXT1_WAKEUP_ANY_LOW) != ESP_OK) return;
+    if (timerUs && esp_sleep_enable_timer_wakeup(timerUs) != ESP_OK) {
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
+        return;
+    }
+
+    // Stop accepting writes before releasing the lock used by disconnect callbacks.
+    linked = false;
+    lock.unlock();
+    BLEDevice::deinit(false);
+    M5.Power.M5pm1.setLedEnLevel(false);
+    M5.Power.setExtOutput(false);
+    M5.Display.sleep();
+    M5.Display.waitDisplay();
+    pinMode(backlightPin, OUTPUT);
+    digitalWrite(backlightPin, LOW);
+    gpio_hold_en(backlightPin);
+    gpio_deep_sleep_hold_en();
+    timedTest = test;
+    ++standbyCount;
+    esp_deep_sleep_start();
+}
 }
 
 void setup() {
+    const auto wake = esp_sleep_get_wakeup_cause();
+    if (wake == ESP_SLEEP_WAKEUP_EXT1 || wake == ESP_SLEEP_WAKEUP_TIMER) {
+        gpio_deep_sleep_hold_dis();
+        gpio_hold_dis(backlightPin);
+        rtc_gpio_deinit(wakeButton);
+        suppressWakePress = wake == ESP_SLEEP_WAKEUP_EXT1;
+    }
     auto config = M5.config();
     config.internal_spk = false;
     config.internal_imu = false;
     M5.begin(config);
     setCpuFrequencyMhz(160);
     batteryPercent = sampleBattery();
+    if (wake == ESP_SLEEP_WAKEUP_TIMER && !timedTest && batteryOnly && digitalRead(wakeButton)) {
+        M5.Power.powerOff();
+    }
+    timedTest = false;
     Serial.setTxBufferSize(1024);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(20);
@@ -774,6 +827,7 @@ void loop() {
             if (settings & preserveDisplay) {
                 next.layout = deviceSettings.layout;
                 next.hideBattery = deviceSettings.hideBattery;
+                next.keepConnected = deviceSettings.keepConnected;
             }
             if (settings & preservePowerOff) next.powerOffTimeout = deviceSettings.powerOffTimeout;
             const uint32_t encoded = next.encode();
@@ -823,6 +877,17 @@ void loop() {
     }
 
     const bool idle = brightness == 0 && !buttonActivity && audioState == AudioState::Idle && !transferring;
+    const bool test = standbyTest;
+    standbyTest = false;
+    if (idle && !clipReadyForUsb && M5.getBoard() == m5::board_t::board_M5StickS3 &&
+        (test || deviceSettings.shouldStandby(inactiveFor, batteryOnly))) {
+        // Recheck the power source in case USB was attached between battery samples.
+        m5::M5PM1_Class::pwr_src_t source;
+        if (M5.Power.M5pm1.getPowerSource(&source) &&
+            (test ? (source & m5::M5PM1_Class::vin) != 0 : source == m5::M5PM1_Class::battery)) {
+            enterStandby(updateLock, test ? 8000000ULL : deviceSettings.shutdownDelayUs(inactiveFor), test);
+        }
+    }
     const uint32_t targetCpuMHz = idle ? 80 : 160;
     if (getCpuFrequencyMhz() != targetCpuMHz) setCpuFrequencyMhz(targetCpuMHz);
 

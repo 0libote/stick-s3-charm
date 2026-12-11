@@ -248,8 +248,17 @@ struct CharmSettingsView: View {
                 ForEach(StickSettings.ScreenTimeout.allCases) { Text($0.title).tag($0) }
             }
             Toggle("Animate face", isOn: setting(info, \.animates))
-            Text("The screen dims halfway to the timeout. The blue button wakes it and still works for recording.")
-                .font(.subheadline).foregroundStyle(.secondary)
+            if info.supportsStandby {
+                Toggle("Keep Bluetooth awake", isOn: setting(info, \.keepConnected))
+                    .disabled(info.settings.timeout == .never)
+                Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
+                    info.settings.keepConnected ? "Bluetooth stays connected with the screen off, using more battery." :
+                    "On battery, the Stick sleeps after one idle minute or when the screen turns off, whichever is later. Tap the blue button to wake, then record once reconnected. Auto power off still applies.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                Text("The screen dims halfway to the timeout. The blue button wakes it and still works for recording.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
         }
         .disabled(charm.applyingSettings)
     }

@@ -22,15 +22,16 @@ struct DeviceSettings {
     uint8_t powerOffTimeout;
     DisplayLayout layout;
     bool hideBattery;
+    bool keepConnected;
 
     constexpr DeviceSettings(uint8_t talkMode, uint8_t brightness, uint8_t timeout, uint8_t flags,
                              uint8_t powerOffTimeout, DisplayLayout layout = DisplayLayout::Focus,
-                             bool hideBattery = false)
+                             bool hideBattery = false, bool keepConnected = false)
         : talkMode(talkMode), brightness(brightness), timeout(timeout), flags(flags),
-          powerOffTimeout(powerOffTimeout), layout(layout), hideBattery(hideBattery) {}
+          powerOffTimeout(powerOffTimeout), layout(layout), hideBattery(hideBattery), keepConnected(keepConnected) {}
 
     constexpr uint8_t displayOptions() const {
-        return uint8_t(layout) | (hideBattery ? 4 : 0);
+        return uint8_t(layout) | (hideBattery ? 4 : 0) | (keepConnected ? 8 : 0);
     }
 
     constexpr uint32_t encode() const {
@@ -39,7 +40,7 @@ struct DeviceSettings {
 
     static constexpr DeviceSettings decode(uint32_t value) {
         return {uint8_t(value & 3), uint8_t(value >> 8), uint8_t(value >> 16), uint8_t((value >> 24) & 0x1f), uint8_t(value >> 29),
-                DisplayLayout((value >> 2) & 3), (value & (1U << 4)) != 0};
+                DisplayLayout((value >> 2) & 3), (value & (1U << 4)) != 0, (value & (1U << 5)) != 0};
     }
 
     constexpr bool valid() const {
@@ -60,6 +61,16 @@ struct DeviceSettings {
 
     constexpr bool shouldPowerOff(uint32_t idle) const {
         return powerOffTimeout != 0 && idle >= powerOffTimeoutMs[powerOffTimeout];
+    }
+
+    bool shouldStandby(uint32_t idle, bool batteryOnly) const {
+        return batteryOnly && !keepConnected && timeout && idle >= 60000 &&
+            idle >= screenTimeoutMs[timeout] && !shouldPowerOff(idle);
+    }
+
+    uint64_t shutdownDelayUs(uint32_t idle) const {
+        const auto limit = powerOffTimeoutMs[powerOffTimeout];
+        return limit > idle ? uint64_t(limit - idle) * 1000 : 0;
     }
 
     uint8_t screenBrightness(uint32_t idle) const {
