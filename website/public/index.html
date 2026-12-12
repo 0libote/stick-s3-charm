@@ -4,43 +4,88 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Turn an M5Stack StickS3 into a pocket voice companion with open-source firmware and Charm Link for iPhone.">
-  <meta name="theme-color" content="#edf2f6">
+  <meta name="theme-color" content="#d4edff">
   <title>Stick S3 Charm — A pocket voice companion</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="sprout" viewBox="0 0 12 12"><path fill="currentColor" d="M7 0h2v1H7ZM6 1h3v1H6ZM5 2h2v1H5ZM5 3h1v1H5ZM3 4h6v1H3ZM2 5h8v1H2ZM1 6h10v1H1ZM1 7h2v1H1ZM4 7h4v1H4ZM9 7h2v1H9ZM1 8h2v1H1ZM4 8h4v1H4ZM9 8h2v1H9ZM1 9h10v1H1ZM2 10h3v1H2ZM7 10h3v1H7ZM3 11h6v1H3Z"/></symbol>
+      <symbol id="ember" viewBox="0 0 12 12"><path fill="currentColor" d="M6 0h1v1H6ZM5 1h2v1H5ZM4 2h3v1H4ZM9 2h1v1H9ZM4 3h6v1H4ZM3 4h7v1H3ZM2 5h9v1H2ZM2 6h9v1H2ZM2 7h2v1H2ZM5 7h3v1H5ZM9 7h2v1H9ZM2 8h2v1H2ZM5 8h3v1H5ZM9 8h2v1H9ZM3 9h7v1H3ZM4 10h2v1H4ZM7 10h2v1H7ZM5 11h3v1H5Z"/></symbol>
+      <symbol id="orbit" viewBox="0 0 12 12"><path fill="currentColor" d="M4 1h4v1H4ZM3 2h6v1H3ZM2 3h8v1H2ZM2 4h2v1H2ZM5 4h2v1H5ZM8 4h2v1H8ZM1 5h3v1H1ZM5 5h2v1H5ZM8 5h3v1H8ZM0 6h4v1H0ZM5 6h2v1H5ZM8 6h4v1H8ZM1 7h10v1H1ZM2 8h2v1H2ZM8 8h2v1H8ZM3 9h6v1H3ZM4 10h4v1H4Z"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M5 12h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+    </defs>
+  </svg>
   <a class="skip" href="#main">Skip to content</a>
   <header class="wrap top">
-    <a class="brand" href="/" aria-label="Stick S3 Charm home"><span class="mark" aria-hidden="true"></span>Stick S3 Charm</a>
+    <a class="brand" href="/"><svg aria-hidden="true"><use href="#sprout"/></svg>Stick S3 Charm</a>
     <nav aria-label="Main navigation">
+      <a href="#how">How it works</a>
       <a href="#setup">Setup</a>
-      <a href="https://github.com/0libote/stick-s3-charm">GitHub ↗</a>
+      <a class="github" href="https://github.com/0libote/stick-s3-charm">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </nav>
   </header>
-  <main id="main" class="wrap">
-    <section class="hero" aria-labelledby="headline">
-      <div class="intro">
-        <h1 id="headline">A pocket voice<br class="wide"> companion.</h1>
-        <p>Hold the blue button, say what’s on your mind, and read it on your iPhone. Build your own with an M5Stack StickS3 and Charm Link.</p>
-        <a class="button" href="#setup">Build your Charm <span aria-hidden="true">↓</span></a>
+  <main id="main">
+    <section class="sky" aria-labelledby="headline">
+      <div class="wrap hero">
+        <div class="intro">
+          <p class="tag">
+            <svg viewBox="0 0 28 20" aria-hidden="true"><path d="M2 8v4m4-8v12m4-15v18m4-13v8m4-11v14m4-11v8m4-6v4" stroke="currentColor" stroke-width="2.5"/></svg>
+            Open-source voice recorder
+          </p>
+          <h1 id="headline">A pocket voice<br><span>companion.</span></h1>
+          <p class="summary">Hold the blue button and speak. Your StickS3 sends audio over Bluetooth, and Charm Link turns it into text on your iPhone.</p>
+          <a class="button" href="#setup">Build your Charm <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+        <div class="preview">
+          <svg class="device" viewBox="0 0 460 538" role="img" aria-label="M5Stack StickS3 with a preview of the selected avatar and a blue recording button">
+            <image href="/stick-s3.webp" width="460" height="538"/>
+            <g transform="matrix(1 -.5 .65 1 54 116)">
+              <rect x="-2" y="-1" width="140" height="207" rx="5" fill="#101823"/>
+              <g fill="#ecfaff" font-family="monospace" font-size="13">
+                <text x="82" y="21">92%</text>
+                <path d="M110 12h14v9h-14z" fill="none" stroke="white"/>
+                <path d="M112 14h10v5h-10zm13 1h2v3h-2z"/>
+                <text x="68" y="184" text-anchor="middle" font-size="17" font-weight="bold">Ready</text>
+              </g>
+              <use class="face sprout" href="#sprout" x="20" y="51" width="96" height="96"/>
+              <use class="face ember" href="#ember" x="20" y="51" width="96" height="96"/>
+              <use class="face orbit" href="#orbit" x="20" y="51" width="96" height="96"/>
+            </g>
+          </svg>
+          <fieldset>
+            <legend>Preview an avatar</legend>
+            <label><input type="radio" name="face" value="sprout" checked><svg aria-hidden="true"><use href="#sprout"/></svg>Sprout</label>
+            <label><input type="radio" name="face" value="ember"><svg aria-hidden="true"><use href="#ember"/></svg>Ember</label>
+            <label><input type="radio" name="face" value="orbit"><svg aria-hidden="true"><use href="#orbit"/></svg>Orbit</label>
+          </fieldset>
+        </div>
       </div>
-      <figure class="hardware">
-        <img src="/stick-s3.webp" alt="M5Stack StickS3 with its blue recording button below the screen" fetchpriority="high">
-        <figcaption><a href="https://docs.m5stack.com/en/core/StickS3">M5Stack StickS3</a></figcaption>
-      </figure>
     </section>
-    <section class="flow" aria-labelledby="flow-title">
-      <h2 id="flow-title">From voice to text</h2>
+    <section id="how" class="wrap flow" aria-labelledby="flow-title">
+      <h2 id="flow-title">How it works</h2>
       <ol class="steps">
-        <li><h3>Press</h3><p>Hold the blue button until the Stick says Listening.</p></li>
-        <li><h3>Speak</h3><p>The Stick streams audio over Bluetooth and Charm Link transcribes it as you speak.</p></li>
-        <li><h3>Release</h3><p>Copy the finished text or send it through the iOS share sheet.</p></li>
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M12 17V6a3 3 0 0 1 6 0v8l7 2q3 1 2 6l-2 7H12L4 18q-1-5 4-3l4 4M7 10H3m5-5L5 2m17 8h4m-5-5 3-3"/></svg>
+          <h3>Press and hold</h3><p>Hold the blue button on your StickS3 until the screen says Listening.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 14v4m5-9v14m5-20v26m5-17v8m5-14v20m5-15v10m4-7v4"/></svg>
+          <h3>Speak your mind</h3><p>Watch your words appear in Charm Link as you speak.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 19V2m-6 6 6-6 6 6M10 13H5v16h22V13h-5"/></svg>
+          <h3>Release and share</h3><p>Let go to finish. Copy the text, share it, or find it later in History.</p>
+        </li>
       </ol>
     </section>
-    <section id="setup" class="setup" aria-labelledby="setup-title">
+    <section id="setup" class="wrap setup" aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Build your Charm</h2>
-        <p>You’ll need an M5Stack StickS3, an iPhone running iOS 17 or later, and a Mac with Xcode. Charm Link is available as a development build.</p>
+        <p>You’ll need an <a href="https://docs.m5stack.com/en/core/StickS3">M5Stack StickS3</a>, an iPhone running iOS 17 or later, and a Mac with Xcode and XcodeGen. Charm Link is available as a development build.</p>
       </div>
       <ol class="guides">
         <li><a href="https://github.com/0libote/stick-s3-charm#firmware">Flash the Stick with PlatformIO <span aria-hidden="true">↗</span></a></li>
@@ -48,7 +93,7 @@
         <li><a href="https://github.com/0libote/stick-s3-charm#first-recording">Pair and make your first recording <span aria-hidden="true">↗</span></a></li>
       </ol>
     </section>
-    <aside class="extras" aria-label="More ways to use Charm">
+    <aside class="wrap extras" aria-label="More ways to use Charm">
       <div><h3>Give it a face</h3><p>Choose a pixel avatar or draw your own in Charm Link.</p><a href="https://github.com/0libote/stick-s3-charm#avatars">Explore avatars ↗</a></div>
       <div><h3>Send it to a Dot</h3><p>Use the optional self-hosted bridge to send transcripts to an existing Dot.</p><a href="https://github.com/0libote/stick-s3-charm/tree/main/self-hosted">Read the bridge guide ↗</a></div>
     </aside>
