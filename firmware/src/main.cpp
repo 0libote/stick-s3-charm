@@ -11,7 +11,8 @@
 #include "device_settings.h"
 #include "battery_estimate.h"
 #include "capture.h"
-#include <ctime>
+#include <soc/rtc.h>
+#include <esp_private/esp_clk.h>
 #include "avatar.h"
 #include "ima_adpcm.h"
 #include "firmware_update.h"
@@ -45,7 +46,8 @@ charm::RecoveryBuffer recovery;
 std::atomic<uint32_t> disconnects{0};
 uint32_t streamConnection = 0;
 uint32_t savedAt = 0;
-RTC_DATA_ATTR int64_t sleepStarted = 0;
+RTC_DATA_ATTR uint64_t sleepStartTicks = 0;
+RTC_DATA_ATTR uint32_t sleepClockPeriod = 0;
 RTC_DATA_ATTR int sleepVoltage = 0;
 int wakeVoltage = 0;
 uint32_t sleptSeconds = 0;
@@ -701,7 +703,9 @@ void enterStandby(std::unique_lock<std::mutex> &lock, uint64_t timerUs, bool tes
     gpio_hold_en(backlightPin);
     gpio_deep_sleep_hold_en();
     sleepVoltage = M5.Power.getBatteryVoltage();
-    sleepStarted = time(nullptr);
+    // The RTC slow clock continues across deep sleep even when wall time resets.
+    sleepClockPeriod = esp_clk_slowclk_cal_get();
+    sleepStartTicks = rtc_time_get();
     timedTest = test;
     ++standbyCount;
     esp_deep_sleep_start();
@@ -715,8 +719,8 @@ void setup() {
         gpio_hold_dis(backlightPin);
         rtc_gpio_deinit(wakeButton);
         if (wake == ESP_SLEEP_WAKEUP_EXT1) wakePress.arm();
-        const auto elapsed = time(nullptr) - sleepStarted;
-        if (elapsed > 0) sleptSeconds = elapsed;
+        const uint64_t ticks = rtc_time_get() - sleepStartTicks;
+        sleptSeconds = rtc_time_slowclk_to_us(ticks, sleepClockPeriod) / 1000000ULL;
     }
     auto config = M5.config();
     config.internal_spk = false;
