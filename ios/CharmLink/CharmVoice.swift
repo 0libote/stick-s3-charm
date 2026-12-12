@@ -440,9 +440,9 @@ final class CharmVoice: ObservableObject {
     private var offlineID: UUID?
     private var offlineCompletion: ((Bool) -> Void)?
 
-    func transcribe(_ audio: Data, offlineID: UUID? = nil, completion: ((Bool) -> Void)? = nil) {
+    func transcribe(_ audio: Data, offlineID: UUID? = nil, recovered: Bool = false, completion: ((Bool) -> Void)? = nil) {
         cancel()
-        deliverRecording = true
+        deliverRecording = !recovered
         #if canImport(Voz)
         if offlineID == nil && (testArmed || preparingTest) {
             disarmTest()
@@ -541,7 +541,7 @@ final class CharmVoice: ObservableObject {
         transcript = recognized ? text : nil
         status = recognized ? "Voice transcript · \(engine)" : "No speech recognized · \(engine)"
         diagnostics.record(recognized ? .transcriptionComplete : .transcriptionEmpty)
-        if recognized, saved, canDeliver { Task { @MainActor in delivery.accept(text) } }
+        if recognized, saved, canDeliver, deliverRecording { Task { @MainActor in delivery.accept(text) } }
         finish(saved: saved)
     }
 

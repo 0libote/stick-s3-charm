@@ -253,6 +253,8 @@ struct CharmSettingsView: View {
                     .disabled(info.settings.timeout == .never)
                 Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
                     info.settings.keepConnected ? "Bluetooth stays connected with the screen off, using more battery." :
+                    info.supportsWakeRecording ?
+                    "On battery, the Stick sleeps when the screen turns off. Pending clips get at least a minute to sync. Tap to wake, or enable offline recording and hold until Local appears to record. Auto power off still applies." :
                     "On battery, the Stick sleeps after one idle minute or when the screen turns off, whichever is later. Tap the blue button to wake, then record once reconnected. Auto power off still applies.")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {

@@ -128,6 +128,7 @@ final class VoiceTransfer {
 }
 
 struct OfflineClip {
+    let recovered: Bool
     let id: UUID
     let count: Int
     let length: Int
@@ -135,7 +136,8 @@ struct OfflineClip {
     private(set) var audio = Data()
 
     init?(_ header: Data) {
-        guard header.count == 54, header.first == 5, (1...5).contains(header[1]) else { return nil }
+        guard header.count == 54, (header.first == 5 || header.first == 7), (1...5).contains(header[1]) else { return nil }
+        recovered = header.first == 7
         count = Int(header[1])
         id = UUID(uuid: header.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 2, as: uuid_t.self) })
         length = Int(header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 18, as: UInt32.self)) })

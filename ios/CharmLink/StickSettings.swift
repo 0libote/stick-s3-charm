@@ -122,6 +122,7 @@ struct CharmDeviceInfo {
     let supportsPowerOff: Bool
     let supportsDisplayLayout: Bool
     var supportsStandby: Bool { supportsDisplayLayout && version >= Version(components: [1, 7, 0]) }
+    var supportsWakeRecording: Bool { supportsStandby && version >= Version(components: [1, 8, 0]) }
     var talkMode: TalkMode { settings.mode }
     var powerSaving: Bool { settings.timeout != .never }
     let recordings: UInt32

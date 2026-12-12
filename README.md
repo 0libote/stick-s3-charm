@@ -78,7 +78,7 @@ With firmware 1.4.0 and an updated Charm Link, Bluetooth capture uses 16 kHz mon
 
 Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Recording travels over Bluetooth, and transcription runs on the iPhone when on-device recognition is available for its language. For optional hands-free delivery to an existing Dot, see the [private self-hosted bridge](self-hosted/README.md).
 
-## Offline recording (development firmware 1.6.0)
+## Offline recording (firmware 1.6.0 and later)
 
 1. Build the current Charm Link and firmware together. With the Stick connected, open **Charm → Offline recordings → Enable offline recording**. This is optional. With offline recording off, disconnected capture keeps the existing five-second USB behaviour.
 2. Move out of Bluetooth range or turn Bluetooth off. Wait for **Offline** on the Stick. Record with your usual talk mode. **Local** shows the time remaining. Release or tap to finish, then wait for the saved count before switching off. Each clip stops at 30 seconds. The queue holds five clips across restarts. **Queue full** means new recordings are blocked until space is available.
@@ -87,7 +87,15 @@ Local use needs no Charm account, ChatGPT account, MCP plugin, or server. Record
 
 The queue uses 16 kHz mono IMA ADPCM. It uses LittleFS in the existing 1.5 MiB data partition and only formats a blank partition. Audio is stored without encryption on the Stick. Bluetooth access requires the phone's offline key, held in the iOS Keychain. Sync all clips and turn off offline recording before changing phones or resetting pairing. Losing the key can make queued recordings inaccessible. Clearing iPhone history does not erase the Stick.
 
-Offline mode applies to recordings **started while disconnected**. A drop during live streaming uses partial transcript recovery. Power loss before an offline save finishes can lose the current clip.
+### Wake recording and Bluetooth recovery (development firmware 1.8.0)
+
+Update Charm Link and enable **Offline recording** first. These features use the same five slots and unencrypted storage as ordinary offline clips.
+
+- **Hold to wake and record.** On battery standby, hold the blue button until **Local** appears, then speak. Release to save, even in Toggle mode. A quick tap only wakes the Stick. Audio starts after boot and microphone initialisation. The phone can reconnect during recording and sync after the save.
+- **Keep speaking through a disconnect.** While streaming, the Stick keeps a temporary copy in RAM when a slot is available. If it detects a disconnect within the first 30 seconds, it switches to **Local** and keeps recording up to 30 seconds total, including the part already streamed. End the recording as usual. **Saved** confirms a local save. Reconnect for automatic sync.
+- **Check History.** A partial preview may remain alongside the recovered transcript. Recovered live clips stay out of automatic Dot delivery, including interrupted comparison tests. Ordinary offline clips and wake recordings follow the automatic delivery setting. Older apps cannot sync a recovered clip. Update the app to resume the queue.
+
+Connected streaming is still unlimited. If offline mode is off, storage is unavailable or full at the start, or the live stream has already exceeded 30 seconds, a disconnect falls back to partial transcript recovery. Power loss before the save finishes can still lose the current clip. With offline mode off, tap to wake and wait for reconnection before recording.
 
 ## Transcript history and recovery
 
@@ -112,13 +120,13 @@ The battery reading is a filtered voltage estimate. The Stick samples between re
 
 ### Battery standby
 
-Firmware 1.7.0 enters deep sleep on battery after one minute of inactivity or the screen timeout, whichever comes later. Bluetooth disconnects and the green LED and external 5 V output turn off. Tap the blue button once to wake the Stick, wait for the phone to reconnect, then record. Offline clips already saved in flash survive sleep. If you return to Bluetooth range while the Stick is asleep, wake it to start sync.
+Firmware 1.8.0 enters deep sleep on battery when the idle screen turns off. With pending clips, it waits for at least one idle minute to allow sync. Firmware 1.7.0 always uses that one-minute minimum. The animated face refreshes less often while dimmed on 1.8.0. Bluetooth disconnects and the green LED and external 5 V output turn off. Tap the blue button to wake and reconnect, or hold to record with offline recording enabled on 1.8.0. Offline clips already saved in flash survive sleep. If you return to Bluetooth range while the Stick is asleep, wake it to start sync.
 
 - To keep blue-button wake available indefinitely, set **Auto power off** to **Never**. Otherwise the original shutdown deadline still applies, measured from the last activity. After shutdown use the side power button.
 - For continuous Bluetooth, enable **Settings → Display → Keep Bluetooth awake**. Setting the screen timeout to **Never** also prevents deep sleep.
 - USB power, a recording in progress, active transfers, firmware installation and an unread USB clip prevent automatic deep sleep. Auto power off is separate.
 
-For a hardware check, unplug USB, set a 15-second screen timeout and disable auto power off. Verify the display goes dark, then Bluetooth disconnects after about a minute. Check the battery after 30 minutes, wake with the blue button and verify a new recording after reconnect. Repeat under the same conditions with **Keep Bluetooth awake** enabled for comparison.
+For a hardware check, unplug USB, set a 15-second screen timeout and disable auto power off. With an empty queue, verify the display goes dark and Bluetooth disconnects after roughly 15 idle seconds. Wake after 30 minutes and note the battery percentage before attaching USB. Send `I` to read the last sleep duration in seconds (`sleep_s`) and battery millivolts before sleep and at startup (`sleep_mv`, `wake_mv`). Repeat with **Keep Bluetooth awake** enabled at the same starting charge, brightness and workload. Compare battery percentage over several hours for a more useful estimate. The voltage readings are under different loads and do not measure current draw.
 
 The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. Firmware 1.2.3 also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript. Firmware 1.7.0 adds battery-only status, standby eligibility from settings, the deep-sleep count, wake cause and battery millivolts. Sending uppercase `S` over USB while idle with the screen off and no unread USB clip runs an eight-second deep-sleep test. The serial port disappears and returns after the timer wakes the Stick. Reopen the port and send `I` to check the incremented sleep count and timer wake cause (`wake=4`).
 
@@ -142,10 +150,16 @@ For a recording smoke test, use a different spoken number for each clip so you c
 
 1. Record a short clip and a clip longer than 30 seconds. Check the first and last words and verify one History entry per clip with a single engine selected.
 2. After granting permissions, repeat with the app backgrounded and with the phone locked. Unlock and check History and Diagnostics.
-3. Disconnect the Stick after live text appears, before releasing the button. Check for one partial entry and no automatic delivery. Reconnect, record again and check that the new entry contains only the new words.
+3. With offline recording off, disconnect the Stick after live text appears, before releasing the button. Check for one partial entry and no automatic delivery. Reconnect, record again and check that the new entry contains only the new words.
 4. Favourite an entry, relaunch, search for it, then delete it from the filtered list. Verify unrelated entries remain after a second relaunch. Test clearing history only with disposable transcripts.
 
 For an offline hardware check, record two distinct phrases with Bluetooth off. Reboot after both saves and check the count. Reconnect, interrupt the download, then reconnect again. Expect both phrases once in History and an empty queue. Repeat with five clips, verify that a sixth is refused, and test a silent clip with retry and discard. Check that older firmware hides the offline controls and disabling offline mode restores USB capture.
+
+For firmware 1.8.0, enable offline recording and repeat the following on battery.
+
+1. Tap to wake in Toggle mode. Verify no clip starts. Let the Stick sleep again, then hold through wake, say a numbered phrase after **Local** appears and release. Check for one synced transcript, including when the phone reconnects mid-phrase.
+2. Start a live clip, speak a number, disable Bluetooth on the phone, wait for **Local**, then speak a second number and release. Reconnect and verify both numbers in one recovered transcript and no automatic delivery. Interrupt sync once and check for a single completed entry after retry.
+3. Repeat near the 30-second limit and with a full queue. Verify an uninterrupted live stream can exceed 30 seconds and that disconnecting after that point never queues a truncated recording. With a pending clip and a 15-second screen timeout, verify standby waits at least a minute unless auto power off intervenes.
 
 ## Avatars
 

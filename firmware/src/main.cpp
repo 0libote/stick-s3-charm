@@ -10,6 +10,8 @@
 #include <mutex>
 #include "device_settings.h"
 #include "battery_estimate.h"
+#include "capture.h"
+#include <ctime>
 #include "avatar.h"
 #include "ima_adpcm.h"
 #include "firmware_update.h"
@@ -27,7 +29,7 @@ constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
-constexpr uint8_t firmwareVersion[] = {1, 7, 0};
+constexpr uint8_t firmwareVersion[] = {1, 8, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -38,7 +40,16 @@ std::atomic<uint32_t> pendingSettings{noSettings};
 bool latchedRecording = false;
 bool recordingStopped = false;
 bool buttonAvailable = false;
-bool suppressWakePress = false;
+charm::WakePress wakePress;
+charm::RecoveryBuffer recovery;
+std::atomic<uint32_t> disconnects{0};
+uint32_t streamConnection = 0;
+uint32_t savedAt = 0;
+RTC_DATA_ATTR int64_t sleepStarted = 0;
+RTC_DATA_ATTR int sleepVoltage = 0;
+int wakeVoltage = 0;
+uint32_t sleptSeconds = 0;
+bool advertiseAfterWake = false;
 bool standbyTest = false;
 bool batteryOnly = false;
 RTC_DATA_ATTR bool timedTest = false;
@@ -149,6 +160,7 @@ class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
 
     void onDisconnect(BLEServer *) override {
+        ++disconnects;
         widebandRequested = false;
         linked = false;
         {
@@ -274,7 +286,7 @@ void updateUsb(uint32_t now) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d sleep_s=%u sleep_mv=%d wake_mv=%d\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
@@ -283,7 +295,8 @@ void updateUsb(uint32_t now) {
                 static_cast<unsigned>(widebandRecording ? widebandSampleRate : legacySampleRate),
                 static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors),
                 unsigned(batteryOnly), unsigned(!deviceSettings.keepConnected && deviceSettings.timeout),
-                unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()));
+                unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()),
+                unsigned(sleptSeconds), sleepVoltage, wakeVoltage);
         } else if (command == 'S') {
             standbyTest = true;
         } else if (command == 'C') {
@@ -337,12 +350,12 @@ void announceAudio() {
 }
 
 void updateAudio(uint32_t now) {
-    // A held wake press must not start a toggle recording as the phone reconnects.
-    if (suppressWakePress) {
-        if (digitalRead(wakeButton) && !M5.BtnA.isPressed()) suppressWakePress = false;
-        return;
-    }
-    if (M5.BtnA.wasPressed()) {
+    const auto wake = wakePress.waiting()
+        ? wakePress.poll(!digitalRead(wakeButton), M5.BtnA.isPressed(), offline.enabled, now, holdToRecordMs)
+        : charm::WakePress::Normal;
+    if (wake == charm::WakePress::Wait) return;
+    const bool wakeHold = wake == charm::WakePress::Record;
+    if (wakeHold || M5.BtnA.wasPressed()) {
         pressedAt = now;
         std::lock_guard<std::mutex> lock(clipMutex);
         buttonAvailable = audioState == AudioState::Idle && !sendingClip &&
@@ -352,12 +365,14 @@ void updateAudio(uint32_t now) {
     const bool released = M5.BtnA.wasReleased();
     const bool holdStart = deviceSettings.talkMode != Toggle && M5.BtnA.isPressed() && now - pressedAt >= holdToRecordMs;
     const bool toggleStart = deviceSettings.talkMode != PushToTalk && released;
-    if (audioState == AudioState::Idle && buttonAvailable && !holdingForAudio && (holdStart || toggleStart)) {
+    if (audioState == AudioState::Idle && buttonAvailable && !holdingForAudio && (wakeHold || holdStart || toggleStart)) {
         latchedRecording = toggleStart;
         recordingStopped = false;
         holdingForAudio = true;
         audioStateSince = now;
+        streamConnection = disconnects.load();
         localRecording = !linked;
+        savedAt = 0;
         clipReadyForUsb = false;
         localClipSamples = 0;
         const bool saveOffline = localRecording && offline.enabled;
@@ -377,6 +392,8 @@ void updateAudio(uint32_t now) {
             bleBytesNotified = 0;
             clipActivityAt = now;
             streamState = 0;
+            recovery.begin(offline.enabled && offline.healthy && !offline.full() ? localClip : nullptr,
+                           charm::OfflineQueue::maxBytes * 2);
             widebandRecording = widebandRequested;
             encoder = {};
         }
@@ -411,6 +428,7 @@ void updateAudio(uint32_t now) {
         latchedRecording = false;
         clipReadyForUsb = !offline.recording && localClipSamples > 0;
         const bool saved = clipReadyForUsb || (offline.recording && localClipSamples && offline.save(localClip, localClipSamples));
+        if (saved && offline.recording) savedAt = millis();
         offline.recording = false;
         localRecording = false;
         if (!saved) ++audioErrors;
@@ -420,11 +438,26 @@ void updateAudio(uint32_t now) {
         return;
     }
 
-    bool interrupted = !linked;
+    // Keep the same microphone buffers and sample rate across a disconnect.
+    // The phone polls the offline queue until this recording is committed.
+    bool interrupted = false;
+    if (!offline.recording && (!linked || streamConnection != disconnects.load())) {
+        std::lock_guard<std::mutex> lock(clipMutex);
+        streamState = 2;
+        offline.recording = recovery.available() && offline.enabled && offline.healthy && !offline.full();
+        interrupted = !offline.recording;
+    }
     while (!interrupted && M5.Mic.isRecording() < micPending) {
         const auto &samples = micChunks[micHead];
         micHead = (micHead + 1) % 2;
         --micPending;
+        if (!offline.recording || !recovery.full()) {
+            recovery.append(samples, widebandRecording ? chunkSamples : encodedChunkBytes, widebandRecording);
+        }
+        if (offline.recording) {
+            localClipSamples = recovery.size();
+            continue;
+        }
         std::lock_guard<std::mutex> lock(clipMutex);
         if (publishedClipBytes > UINT32_MAX - encodedChunkBytes ||
             publishedClipBytes - bleBytesServed + encodedChunkBytes > ringBytes) {
@@ -445,7 +478,7 @@ void updateAudio(uint32_t now) {
         }
     }
 
-    if (!interrupted && keepRecording) {
+    if (!interrupted && keepRecording && !(offline.recording && recovery.full())) {
         while (micPending < 2) {
             if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], widebandRecording ? chunkSamples : encodedChunkBytes,
                                widebandRecording ? widebandSampleRate : legacySampleRate)) {
@@ -455,7 +488,7 @@ void updateAudio(uint32_t now) {
             ++micPending;
         }
         if (!interrupted) {
-            if (now - audioStateSince >= 120) {
+            if (!offline.recording && now - audioStateSince >= 120) {
                 audioStateSince = now;
                 announceAudio();
             }
@@ -466,6 +499,16 @@ void updateAudio(uint32_t now) {
 
     M5.Mic.end();
     micPending = 0;
+    if (offline.recording) {
+        const bool saved = !interrupted && recovery.size() && offline.save(localClip, recovery.size(), true);
+        offline.recording = latchedRecording = false;
+        if (saved) savedAt = millis();
+        else ++audioErrors;
+        audioState = saved ? AudioState::Idle : AudioState::Error;
+        audioStateSince = millis();
+        publishDeviceInfo();
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(clipMutex);
         streamState = interrupted ? 2 : 1;
@@ -543,6 +586,13 @@ void drawFace(uint32_t now) {
             }
             break;
         case AudioState::Idle: {
+            if (savedAt && millis() - savedAt < sentDisplayMs) {
+                active = true;
+                accent = mint;
+                label = "Saved";
+                hint = "ON STICK";
+                break;
+            }
             if (offline.enabled && !phoneLinked) {
                 snprintf(transferText, sizeof(transferText), "Saved %u/5", offline.count());
                 label = !offline.healthy ? "Save error" : offline.full() ? "Queue full" : offline.count() ? transferText : "Offline";
@@ -650,6 +700,8 @@ void enterStandby(std::unique_lock<std::mutex> &lock, uint64_t timerUs, bool tes
     digitalWrite(backlightPin, LOW);
     gpio_hold_en(backlightPin);
     gpio_deep_sleep_hold_en();
+    sleepVoltage = M5.Power.getBatteryVoltage();
+    sleepStarted = time(nullptr);
     timedTest = test;
     ++standbyCount;
     esp_deep_sleep_start();
@@ -662,7 +714,9 @@ void setup() {
         gpio_deep_sleep_hold_dis();
         gpio_hold_dis(backlightPin);
         rtc_gpio_deinit(wakeButton);
-        suppressWakePress = wake == ESP_SLEEP_WAKEUP_EXT1;
+        if (wake == ESP_SLEEP_WAKEUP_EXT1) wakePress.arm();
+        const auto elapsed = time(nullptr) - sleepStarted;
+        if (elapsed > 0) sleptSeconds = elapsed;
     }
     auto config = M5.config();
     config.internal_spk = false;
@@ -670,6 +724,7 @@ void setup() {
     M5.begin(config);
     setCpuFrequencyMhz(160);
     batteryPercent = sampleBattery();
+    wakeVoltage = M5.Power.getBatteryVoltage();
     if (wake == ESP_SLEEP_WAKEUP_TIMER && !timedTest && batteryOnly && digitalRead(wakeButton)) {
         M5.Power.powerOff();
     }
@@ -756,7 +811,10 @@ void setup() {
             esp_ota_mark_app_invalid_rollback_and_reboot();
         }
     }
-    advertising->start();
+    // Resolve a held wake before a fast reconnect can select a live stream
+    // whose notification subscriptions are not ready yet.
+    advertiseAfterWake = wakePress.waiting() && offline.enabled;
+    if (!advertiseAfterWake) advertising->start();
 }
 
 void pumpClipNotifications(uint32_t now) {
@@ -801,6 +859,10 @@ void loop() {
         return;
     }
     updateAudio(now);
+    if (advertiseAfterWake && !wakePress.waiting()) {
+        advertiseAfterWake = false;
+        BLEDevice::startAdvertising();
+    }
     pumpClipNotifications(now);
     updateUsb(now);
 
@@ -880,7 +942,7 @@ void loop() {
     const bool test = standbyTest;
     standbyTest = false;
     if (idle && !clipReadyForUsb && M5.getBoard() == m5::board_t::board_M5StickS3 &&
-        (test || deviceSettings.shouldStandby(inactiveFor, batteryOnly))) {
+        (test || deviceSettings.shouldStandby(inactiveFor, batteryOnly, offline.count() != 0))) {
         // Recheck the power source in case USB was attached between battery samples.
         m5::M5PM1_Class::pwr_src_t source;
         if (M5.Power.M5pm1.getPowerSource(&source) &&
@@ -905,7 +967,8 @@ void loop() {
         appliedBrightness = brightness;
     }
     static uint32_t lastFrame = 0;
-    const uint32_t frameInterval = deviceSettings.flags & charm::animation ? 66 : 250;
+    const bool dimmed = brightness < deviceSettings.brightness;
+    const uint32_t frameInterval = (deviceSettings.flags & charm::animation) && !dimmed ? 66 : 250;
     if (brightness && now - panelWokeAt >= panelWakeMs &&
         (brightnessChanged || lastFrame < panelWokeAt || now - lastFrame >= frameInterval)) {
         lastFrame = now;

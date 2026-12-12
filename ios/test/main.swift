@@ -62,6 +62,9 @@ let standby = CharmDeviceInfo(Data(displayReport), includesLayout: true)!
 precondition(standby.supportsStandby && standby.settings.keepConnected && standby.settings.hideBattery)
 precondition(standby.settings.command(includePowerOff: true, includeLayout: true) == Data([1, 180, 4, 2, 3, 14]))
 precondition(!displayInfo.supportsStandby && !displayInfo.settings.keepConnected)
+precondition(!standby.supportsWakeRecording)
+displayReport[1] = 8
+precondition(CharmDeviceInfo(Data(displayReport), includesLayout: true)!.supportsWakeRecording)
 displayReport[3] = 1 | (3 << 2)
 precondition(CharmDeviceInfo(Data(displayReport), includesLayout: true) == nil)
 
@@ -154,6 +157,12 @@ func testOfflineAudio() throws {
     let header = Data([5, 2]) + key + Data([128, 2, 0, 0]) + Data(SHA256.hash(data: payload))
     precondition(OfflineClip(header.dropLast()) == nil)
     var clip = OfflineClip(header)!
+    precondition(!clip.recovered)
+    var recovered = header
+    recovered[0] = 7
+    precondition(OfflineClip(recovered)?.recovered == true)
+    recovered[0] = 6
+    precondition(OfflineClip(recovered) == nil)
     precondition(clip.id == id && clip.identifier == key && clip.count == 2)
     precondition(!clip.append(Data([6, 0])))
     precondition(clip.append(Data([6]) + payload.prefix(480)) && clip.decoded() == nil)

@@ -107,7 +107,7 @@ final class OfflineSync: ObservableObject {
             later(1) { $0.refresh() }
         case 3:
             stop("Offline recordings are linked to another iPhone.", blocked: true)
-        case 5:
+        case 5, 7:
             guard let next = OfflineClip(data) else { stop("Invalid recording information."); return }
             if voice.history.entries.contains(where: { $0.id == next.id }) {
                 // The previous acknowledgement may have been lost on disconnect.
@@ -148,7 +148,7 @@ final class OfflineSync: ObservableObject {
         guard let pcm = clip.decoded() else { stop("Recording verification failed. Retry sync."); return }
         status = "Transcribing offline recording…"
         let current = session
-        voice.transcribe(pcm, offlineID: clip.id) { [weak self] saved in
+        voice.transcribe(pcm, offlineID: clip.id, recovered: clip.recovered) { [weak self] saved in
             guard let self, self.session == current else { return }
             if saved { self.acknowledge(clip) }
             else { self.stop("No transcript saved. The recording remains on the Stick.") }
@@ -201,7 +201,7 @@ struct OfflineSection: View {
             .confirmationDialog("Enable offline recording?", isPresented: $confirmEnable, titleVisibility: .visible) {
                 Button("Enable on this iPhone", action: sync.enable)
             } message: {
-                Text("When disconnected, the Stick stores up to five 30-second clips in flash instead of USB capture. Audio is unencrypted in flash. Sync before changing phones. Saved transcripts follow your automatic Dot delivery setting.")
+                Text("The Stick stores up to five 30-second clips instead of USB capture when disconnected. Firmware 1.8 or later also saves wake recordings and can recover live recordings if Bluetooth drops within 30 seconds. Audio is unencrypted in flash. Sync before changing phones. Recovered live clips stay in History without automatic Dot delivery. Other clips follow your delivery setting.")
             }
             .confirmationDialog("Delete the oldest recording from the Stick?", isPresented: Binding(
                 get: { discardID != nil }, set: { if !$0 { discardID = nil } }

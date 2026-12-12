@@ -63,8 +63,9 @@ struct DeviceSettings {
         return powerOffTimeout != 0 && idle >= powerOffTimeoutMs[powerOffTimeout];
     }
 
-    bool shouldStandby(uint32_t idle, bool batteryOnly) const {
-        return batteryOnly && !keepConnected && timeout && idle >= 60000 &&
+    bool shouldStandby(uint32_t idle, bool batteryOnly, bool queued) const {
+        // Give a returning phone at least a minute to collect pending clips.
+        return batteryOnly && !keepConnected && timeout && (!queued || idle >= 60000) &&
             idle >= screenTimeoutMs[timeout] && !shouldPowerOff(idle);
     }
 

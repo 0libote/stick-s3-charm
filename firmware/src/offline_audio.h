@@ -25,7 +25,7 @@ public:
     uint32_t activity = 0;
 
     // Called only after the microphone has drained. Compress in place in PSRAM.
-    bool save(int16_t *samples, size_t n) {
+    bool save(int16_t *samples, size_t n, bool recovered = false) {
         auto *bytes = reinterpret_cast<uint8_t *>(samples);
         ImaAdpcm encoder;
         for (size_t i = 0; i + 1 < n; i += 2) {
@@ -34,6 +34,9 @@ public:
         }
         OfflineQueue::Header item{};
         esp_fill_random(item.id, sizeof(item.id));
+        // Reserve a namespace in the opaque ID, retaining 96 random bits and
+        // the existing on-disk layout across firmware upgrades.
+        if (recovered) memcpy(item.id, "RCVR", 4);
         item.length = n / 2;
         return mbedtls_sha256_ret(bytes, item.length, item.digest, 0) == 0 && queue.save(item, bytes);
     }
@@ -48,7 +51,7 @@ private:
     uint8_t reply[481]{};
     size_t replySize = 0;
     uint16_t connection = 0;
-    enum Status : uint8_t { Off, Empty, Recording, Denied, Failed, Clip, Audio };
+    enum Status : uint8_t { Off, Empty, Recording, Denied, Failed, Clip, Audio, Recovered };
 
     bool mount(bool initialize) {
         // Never format a non-empty or unreadable partition.
@@ -101,7 +104,8 @@ private:
         if (op == 4 && (command.size() != 33 || !queue.acknowledge(data + 17))) return;
         const auto *head = queue.first();
         if (!head) { reply[0] = Empty; return; }
-        reply[0] = Clip;
+        // Older apps must not auto-deliver interrupted comparison recordings.
+        reply[0] = memcmp(head->id, "RCVR", 4) == 0 ? Recovered : Clip;
         reply[1] = count();
         memcpy(reply + 2, head->id, 16);
         memcpy(reply + 18, &head->length, 4);
