@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "marked": "^18.4.1"
+  },
+  "name": "stick-s3-charm-website"
+}

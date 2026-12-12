@@ -23,8 +23,8 @@
     <a class="brand" href="/"><svg aria-hidden="true"><use href="#sprout"/></svg>Stick S3 Charm</a>
     <nav aria-label="Main navigation">
       <a href="#how">How it works</a>
-      <a href="#setup">Setup</a>
-      <a class="github" href="https://github.com/0libote/stick-s3-charm">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="/docs">Docs</a>
+      <a class="setup-link" href="#setup">Setup <svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </nav>
   </header>
   <main id="main">
@@ -39,7 +39,7 @@
           <p class="summary">Hold the blue button and speak. Your StickS3 sends audio over Bluetooth, and Charm Link turns it into text on your iPhone.</p>
           <a class="button" href="#setup">Build your Charm <svg aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
-        <div class="preview">
+        <div class="preview" id="preview">
           <svg class="device" viewBox="0 0 460 538" role="img" aria-label="M5Stack StickS3 with a preview of the selected avatar and a blue recording button">
             <image href="/stick-s3.webp" width="460" height="538"/>
             <g transform="matrix(1 -.5 .65 1 54 116)">
@@ -80,19 +80,61 @@
     <section id="setup" class="wrap setup" aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Build your Charm</h2>
-        <p>You’ll need an <a href="https://docs.m5stack.com/en/core/StickS3">M5Stack StickS3</a>, an iPhone running iOS 17 or later, and a Mac with Xcode and XcodeGen. Charm Link is available as a development build.</p>
+        <p>Grab an <a href="https://docs.m5stack.com/en/core/StickS3">M5Stack StickS3</a>, a USB data cable and an iPhone running iOS 17 or later.</p>
+        <p>You’ll install Charm Link from a Mac with Git, Python 3, Xcode and XcodeGen. If you use Homebrew, run <code>brew install xcodegen</code> to get XcodeGen.</p>
+        <p>You can record and transcribe without an account or a server.</p>
+        <p><a href="/docs">Browse all guides →</a></p>
       </div>
       <ol class="guides">
-        <li><a href="https://github.com/0libote/stick-s3-charm#firmware">Flash the Stick with PlatformIO <span aria-hidden="true">↗</span></a></li>
-        <li><a href="https://github.com/0libote/stick-s3-charm#iphone-controller">Build Charm Link in Xcode <span aria-hidden="true">↗</span></a></li>
-        <li><a href="https://github.com/0libote/stick-s3-charm#first-recording">Pair and make your first recording <span aria-hidden="true">↗</span></a></li>
+        <li id="source">
+          <h3>Get the project</h3>
+          <p>Open Terminal on your Mac. Run these commands in order, keeping the same window open throughout setup.</p>
+          <pre><code>git clone https://github.com/0libote/stick-s3-charm.git
+cd stick-s3-charm</code></pre>
+        </li>
+        <li id="firmware">
+          <h3>Flash the Stick</h3>
+          <p><strong>Uploading replaces the app on your Stick.</strong> This build uses USB for future updates. If you plan to publish Bluetooth updates, <a href="/docs/development#publishing-bluetooth-firmware-updates">configure your signing key</a> first.</p>
+          <p>Install PlatformIO and build the firmware.</p>
+          <pre><code>python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r firmware/requirements-build.txt
+pio run -d firmware</code></pre>
+          <p>Connect the Stick by USB. Hold the side power button for about two seconds and release when the green LED blinks.</p>
+          <pre><code>pio device list</code></pre>
+          <p>Replace <code>/dev/cu.usbmodemYOURPORT</code> below with the Stick’s download-mode port from the list.</p>
+          <pre><code>pio run -d firmware -t upload --upload-port /dev/cu.usbmodemYOURPORT</code></pre>
+        </li>
+        <li id="iphone-controller">
+          <h3>Install Charm Link on your iPhone</h3>
+          <p>Connect your iPhone to the Mac. Generate the app project and open it in Xcode.</p>
+          <pre><code>cd ios
+xcodegen generate
+open CharmLink.xcodeproj</code></pre>
+          <p>Choose your team under <strong>Signing &amp; Capabilities</strong>, select your iPhone and press <strong>Run</strong>.</p>
+        </li>
+        <li id="first-recording">
+          <h3>Pair and record</h3>
+          <p>Open Charm Link and tap <strong>Connect Stick S3</strong>. On iOS 18 or later, choose your Stick from the list. On iOS 17, allow Bluetooth access.</p>
+          <p>Keep the app open. Hold the blue button until you see <strong>Listening</strong>, then speak. Allow speech recognition if prompted.</p>
+          <p>Release the button and check <strong>History</strong> for your transcript. Charm Link reconnects automatically unless you tap <strong>Disconnect</strong>.</p>
+        </li>
       </ol>
     </section>
     <aside class="wrap extras" aria-label="More ways to use Charm">
-      <div><h3>Give it a face</h3><p>Choose a pixel avatar or draw your own in Charm Link.</p><a href="https://github.com/0libote/stick-s3-charm#avatars">Explore avatars ↗</a></div>
-      <div><h3>Send it to a Dot</h3><p>Use the optional self-hosted bridge to send transcripts to an existing Dot.</p><a href="https://github.com/0libote/stick-s3-charm/tree/main/self-hosted">Read the bridge guide ↗</a></div>
+      <div id="avatars">
+        <h3>Give it a face</h3>
+        <p>Open <strong>Settings → Avatars</strong> in Charm Link. Tap a face to replay its animation, copy one to edit, or draw your own. Saved faces sync when the Stick connects.</p>
+        <p>To see it move on the Stick, turn on <strong>Animate face</strong> in <strong>Display preview</strong> and apply the change.</p>
+        <a href="#preview">Try the nine faces ↑</a>
+      </div>
+      <div id="bridge">
+        <h3>Send it to a Dot</h3>
+        <p>With an optional private bridge, Charm Link can send finished transcripts to a ChatGPT Dot. You’ll need a Cloudflare account and a Dot that can subscribe to events.</p>
+        <a href="/bridge">Set up a private bridge →</a>
+      </div>
     </aside>
   </main>
-  <footer class="wrap footer"><span>Stick S3 Charm</span><a href="https://github.com/0libote/stick-s3-charm/blob/main/LICENSE">MIT license ↗</a></footer>
+  <footer class="wrap footer"><a href="https://github.com/0libote/stick-s3-charm">Source on GitHub ↗</a><a href="/license.txt">MIT license</a></footer>
 </body>
 </html>

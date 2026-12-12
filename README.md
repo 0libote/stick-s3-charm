@@ -4,7 +4,7 @@
   <a href="https://stick-s3-charm.0liman.workers.dev/">Website</a> ·
   <a href="#build-your-charm">Build your Charm</a> ·
   <a href="#avatars">Avatars</a> ·
-  <a href="#guides">Guides</a>
+  <a href="https://stick-s3-charm.0liman.workers.dev/docs">Documentation</a>
 </p>
 
 **Hold the blue button, speak, and watch your words appear on your iPhone.** Stick S3 Charm turns an M5Stack StickS3 into a pocket voice recorder. Its companion app, Charm Link, saves transcripts so you can search, copy or share them later.

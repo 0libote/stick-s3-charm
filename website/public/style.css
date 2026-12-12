@@ -13,7 +13,7 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible, label:has(:focus-visible) { outline: 3px solid #7d28db; outline-offset: 4px; }
 .skip, legend, input { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
 .skip:focus { clip-path: none; width: auto; height: auto; background: white; padding: .5rem; z-index: 2; }
-.top, nav, .brand, .github, .button, .tag, label, .footer { display: flex; align-items: center; }
+.top, nav, .brand, .setup-link, .button, .tag, label, .footer { display: flex; align-items: center; }
 .top, .footer { justify-content: space-between; }
 .top { height: 86px; position: relative; z-index: 1; }
 .top a, .button { text-decoration: none; font-weight: 650; color: inherit; }
@@ -21,9 +21,9 @@ a:hover { text-decoration-thickness: 2px; }
 .brand svg { width: 36px; height: 36px; color: var(--blue); }
 nav { gap: 2.25rem; font-size: .94rem; }
 nav a:hover { color: var(--blue); }
-.top .github { border: 1px solid #839bb6; padding: .48rem 1rem; border-radius: 99px; gap: .35rem; }
-.github:hover { background: #ffffff80; }
-.github svg { width: 18px; height: 18px; transform: rotate(-45deg); }
+.top .setup-link { border: 1px solid #839bb6; padding: .48rem 1rem; border-radius: 99px; gap: .35rem; }
+.setup-link:hover { background: #ffffff80; }
+.setup-link svg { width: 18px; height: 18px; transform: rotate(90deg); }
 .sky {
   margin-top: -86px;
   padding-top: 86px;
@@ -31,7 +31,7 @@ nav a:hover { color: var(--blue); }
     linear-gradient(#d4edff, #ecf8ff 55%, #c2e4ff);
   overflow: hidden;
 }
-.hero, .setup, .extras { display: grid; grid-template-columns: 1.16fr 1fr; gap: 2rem; }
+.hero, .extras { display: grid; grid-template-columns: 1.16fr 1fr; gap: 2rem; }
 .hero { align-items: center; padding-block: clamp(48px, 4.7vw, 80px) clamp(100px, 9vw, 160px); position: relative; }
 .hero::before, .hero::after {
   content: ""; position: absolute; width: 13%; aspect-ratio: 3;
@@ -80,11 +80,24 @@ h3 { font-size: 1.3rem; letter-spacing: -.035em; }
 .steps svg { width: 36px; height: 36px; margin-bottom: .7rem; fill: none; stroke: var(--blue); stroke-linejoin: round; stroke-linecap: round; stroke-width: 2.2; }
 .steps p, .extras p { margin: .45rem 0 .65rem; }
 .setup, .extras { border-top: 1px solid var(--line); padding-block: 4rem; }
-.setup p { margin-top: 1rem; max-width: 46ch; }
-.guides { padding-left: 1.5rem; }
-.guides li { padding: .8rem .25rem; }
-.guides li + li { border-top: 1px solid var(--line); }
-.guides a { display: flex; justify-content: space-between; gap: .5rem; font-weight: 650; }
+[id] { scroll-margin-top: 2rem; }
+.setup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); gap: 6%; }
+.setup p, .guide p { margin-top: .85rem; }
+.guides { min-width: 0; padding: 0; list-style: none; counter-reset: step; }
+.guides li { counter-increment: step; }
+.guides li + li { margin-top: 2rem; padding-top: 2rem; border-top: 1px solid var(--line); }
+.guides h3 { display: flex; gap: .75rem; align-items: center; line-height: 1.25; }
+.guides h3::before {
+  content: counter(step); display: grid; place-items: center; flex: none;
+  width: 2rem; height: 2rem; border-radius: 50%; background: #e1f1ff; color: #1054bc; font-size: 1rem;
+}
+code { font: .91em/1.65 ui-monospace, monospace; overflow-wrap: anywhere; }
+pre {
+  white-space: pre-wrap; background: var(--ink); color: #ecf8ff;
+  border-radius: 12px; margin: 1rem 0 0; padding: 1rem;
+}
+.guide { max-width: 720px; width: 100%; overflow-wrap: anywhere; }
+.guide h2 { font-size: 1.65rem; margin-top: 2.5rem; }
 .footer { border-top: 1px solid var(--line); min-height: 72px; font-size: .875rem; }
 @media (max-width: 900px) {
   label { padding: .58rem; font-size: .8rem; }
@@ -95,10 +108,10 @@ h3 { font-size: 1.3rem; letter-spacing: -.035em; }
   .top .brand { font-size: 1.06rem; gap: .35rem; }
   .brand svg { width: 28px; }
   nav { gap: 1rem; font-size: .85rem; }
-  nav a:first-child { display: none; }
-  .top .github { padding: .4rem .65rem; gap: .1rem; }
+  .top nav a:first-child { display: none; }
+  .top .setup-link { padding: .4rem .65rem; gap: .1rem; }
   .sky { padding-top: 68px; margin-top: -68px; background-size: 170% 96px, auto; }
-  .hero, .setup, .extras { grid-template-columns: 1fr; }
+  .hero, .setup, .extras { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .hero { padding-block: 40px 80px; text-align: center; gap: 3rem; }
   .hero::before { top: 52%; left: -6%; width: 23%; }
   .hero::after { top: 63%; width: 24%; }
@@ -116,6 +129,33 @@ h3 { font-size: 1.3rem; letter-spacing: -.035em; }
   .setup, .extras, .flow { padding-block: 2.5rem; }
 }
 @media (max-width: 380px) {
-  nav a[href="#setup"] { display: none; }
   label { padding-inline: .3rem; gap: .25rem; }
+}
+
+.docs-header { background: #e4f4ff url(cloud.svg) 72% center / 94px auto no-repeat; }
+.docs-header .top > a:last-child { color: var(--blue); }
+.docs { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 5%; padding-block: 3rem; }
+.docs nav { display: grid; gap: .2rem; align-self: start; position: sticky; top: 2rem; }
+.docs nav a { padding: .55rem .85rem; text-decoration: none; border-radius: .65rem; font-weight: 600; }
+.docs nav a:not(:hover, [aria-current]) { color: #415572; }
+.docs nav a:is(:hover, [aria-current]) { background: #e4f4ff; }
+.guide h1 { margin-top: 0; font-size: clamp(2rem, 4vw, 3.25rem); }
+.guide h3 { margin-top: 1.75rem; }
+.guide li { margin-top: .6rem; }
+.guide :is(ul, ol) { padding-left: 1.35rem; }
+.guide blockquote { margin: 1rem 0; padding: .2rem 1rem 1rem; border-left: 4px solid var(--blue); background: #edf7ff; }
+.guide table { border-collapse: collapse; margin-top: 1rem; }
+.guide :is(td, th) { padding: .6rem; border: 1px solid var(--line); text-align: left; }
+.topic { display: block; text-decoration: none; padding-block: 1.15rem; border-bottom: 1px solid var(--line); }
+.topic strong { font-size: 1.2rem; }
+.topic:hover strong { text-decoration: underline; }
+.topic p { margin-top: .25rem; }
+@media (max-width: 850px) {
+  .docs { display: flex; flex-direction: column-reverse; gap: 2rem; padding-block: 2rem; }
+  .docs nav { position: static; width: 100%; border-top: 1px solid var(--line); padding-top: 1rem; }
+}
+@media (max-width: 380px) {
+  .top nav { gap: .55rem; }
+  .top .brand { font-size: 1rem; }
+  .top .setup-link svg { display: none; }
 }
