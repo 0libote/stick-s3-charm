@@ -490,14 +490,10 @@ private struct StickDisplayPreview: View {
                     lcdText(batteryText, size: 9, color: battery <= 20 ? color(0xFD0F) : muted)
                         .frame(width: 30, alignment: .trailing).position(x: classic ? 111 : 109, y: headerY)
                 }
-                if !minimal {
-                    let avatar = charm.selectedAvatar
-                    let size: CGFloat = avatar == nil ? (compact ? 54 : 76) : (compact ? 60 : 84)
+                if !minimal, let avatar = charm.selectedAvatar {
+                    let size: CGFloat = compact ? 60 : 84
                     let y: CGFloat = (classic ? 103 : compact ? 79 : 101) + bob
-                    if avatar == nil {
-                        Circle().strokeBorder(ice).frame(width: size + 14, height: size + 14).position(x: 67, y: y)
-                    }
-                    AvatarArt(avatar: avatar, blinking: motion && time.truncatingRemainder(dividingBy: 3.2) < 0.13)
+                    AvatarArt(avatar: avatar)
                         .frame(width: size, height: size).position(x: 67, y: y)
                 }
                 if !classic && screen.recording {

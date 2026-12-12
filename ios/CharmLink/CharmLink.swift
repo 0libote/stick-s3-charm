@@ -44,6 +44,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private static let customAvatarKey = "CharmCustomAvatars"
     private static let selectedAvatarKey = "CharmSelectedAvatar"
     private let builtInAvatars = Bundle.main.resourceURL.map { CharmAvatar.library($0.appendingPathComponent("avatars")) } ?? []
+    private var defaultAvatar: CharmAvatar? {
+        builtInAvatars.first { $0.name == "Sprout" } ?? builtInAvatars.first
+    }
     @Published private(set) var customAvatars: [CharmAvatar] = []
     @Published private(set) var selectedAvatar: CharmAvatar?
     @Published private(set) var avatarStatus: String?
@@ -87,6 +90,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         if let bytes = UserDefaults.standard.data(forKey: Self.selectedAvatarKey) {
             selectedAvatar = try? CharmAvatar.read(bytes)
         }
+        if selectedAvatar == nil { selectedAvatar = defaultAvatar }
         rememberedID = UserDefaults.standard.string(forKey: Self.rememberedKey)
             .flatMap(UUID.init(uuidString:))
         if #available(iOS 18.0, *) {
@@ -175,7 +179,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         guard let selectedAvatar, customAvatars.contains(selectedAvatar) else { return }
         customAvatars.removeAll { $0 == selectedAvatar }
         UserDefaults.standard.set(try? JSONEncoder().encode(customAvatars), forKey: Self.customAvatarKey)
-        selectAvatar(nil)
+        selectAvatar(defaultAvatar)
     }
 
     func retryAvatar() {
@@ -187,7 +191,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private func syncAvatarIfNeeded() {
         guard !updatingFirmware, connected, let peripheral, let settingsControl, let current = deviceInfo?.avatarChecksum,
               pendingAvatarChecksum == nil, expectedSettings == nil, !avatarNeedsRetry else { return }
-        let packet = selectedAvatar?.packet ?? CharmAvatar.classicPacket
+        guard let packet = selectedAvatar?.packet else { return }
         let checksum = CharmAvatar.checksum(packet)
         guard current != checksum else { return }
         pendingAvatarChecksum = checksum

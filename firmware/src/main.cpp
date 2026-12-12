@@ -61,7 +61,7 @@ constexpr gpio_num_t backlightPin = GPIO_NUM_38;
 uint32_t recordings = 0;
 uint32_t audioErrors = 0;
 Preferences preferences;
-charm::Avatar avatar{charm::avatarCommand, 0};
+charm::Avatar avatar = charm::defaultAvatar;
 charm::Avatar pendingAvatar{};
 std::mutex avatarMutex;
 BLECharacteristic *compatibilitySettings;
@@ -637,24 +637,12 @@ void drawFace(uint32_t now) {
     const int y = (classic ? 103 : compact ? 79 : 101)
         + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
     if (deviceSettings.layout != charm::DisplayLayout::Minimal || !active) {
-        if (charm::classicAvatar(avatar)) {
-            const int radius = compact ? 27 : 38;
-            const int eyeOffset = compact ? 9 : 13;
-            const int eyeHeight = animate && now % 3200 < 130 ? 1 : compact ? 4 : 5;
-            frame.drawCircle(67, y, radius + 7, readyColor);
-            frame.fillCircle(67, y, radius, readyColor);
-            frame.fillEllipse(67 - eyeOffset, y - 4, 3, eyeHeight, background);
-            frame.fillEllipse(67 + eyeOffset, y - 4, 3, eyeHeight, background);
-            frame.drawLine(61, y + 10, 67, y + 13, background);
-            frame.drawLine(67, y + 13, 73, y + 10, background);
-        } else {
-            constexpr uint16_t palette[] = {readyColor, mint, amber, 0xD5FF};
-            const int pixel = compact ? 5 : 7;
-            for (unsigned i = 0; i < 144; ++i) {
-                if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
-                    frame.fillRect(67 + (int(i % 12) - 6) * pixel, y + (int(i / 12) - 6) * pixel,
-                                   pixel, pixel, palette[avatar[1]]);
-                }
+        constexpr uint16_t palette[] = {readyColor, mint, amber, 0xD5FF};
+        const int pixel = compact ? 5 : 7;
+        for (unsigned i = 0; i < 144; ++i) {
+            if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
+                frame.fillRect(67 + (int(i % 12) - 6) * pixel, y + (int(i / 12) - 6) * pixel,
+                               pixel, pixel, palette[avatar[1]]);
             }
         }
     }

@@ -13,39 +13,19 @@ extension CharmAvatar.Tint {
 }
 
 struct AvatarArt: View {
-    let avatar: CharmAvatar?
-    var blinking = false
+    let avatar: CharmAvatar
 
     var body: some View {
-        if let avatar {
-            Canvas { context, size in
-                let width = size.width / 12
-                let height = size.height / 12
-                for (index, pixel) in avatar.pixels.joined().utf8.enumerated() where pixel == 35 {
-                    let rect = CGRect(x: CGFloat(index % 12) * width, y: CGFloat(index / 12) * height,
-                                      width: width, height: height)
-                    context.fill(Path(rect), with: .color(avatar.color.displayColor))
-                }
+        Canvas { context, size in
+            let width = size.width / 12
+            let height = size.height / 12
+            for (index, pixel) in avatar.pixels.joined().utf8.enumerated() where pixel == 35 {
+                let rect = CGRect(x: CGFloat(index % 12) * width, y: CGFloat(index / 12) * height,
+                                  width: width, height: height)
+                context.fill(Path(rect), with: .color(avatar.color.displayColor))
             }
-            .aspectRatio(1, contentMode: .fit)
-        } else {
-            Circle().fill(CharmAvatar.Tint.ice.displayColor)
-                .overlay {
-                    GeometryReader { proxy in
-                        let unit = proxy.size.width / 16
-                        VStack(spacing: unit) {
-                            HStack(spacing: unit * 3) {
-                                Capsule().frame(width: unit, height: unit * (blinking ? 0.3 : 1.6))
-                                Capsule().frame(width: unit, height: unit * (blinking ? 0.3 : 1.6))
-                            }
-                            .frame(height: unit * 1.6)
-                            Image(systemName: "chevron.down").font(.system(size: unit * 1.2, weight: .bold))
-                        }
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
         }
+        .aspectRatio(1, contentMode: .fit)
     }
 }
 
@@ -87,13 +67,14 @@ struct CharmAvatarView: View {
             Section("Preview") {
                 TimelineView(.animation(minimumInterval: 0.066, paused: animationStart == nil)) { context in
                     let elapsed = animationStart.map { max(0, context.date.timeIntervalSince($0)) } ?? 0
-                    let blinking = animationStart != nil && elapsed.truncatingRemainder(dividingBy: 3.2) >= 3.07
-                    AvatarArt(avatar: charm.selectedAvatar, blinking: blinking)
-                        .frame(width: 84, height: 84)
-                        .offset(y: sin(elapsed / 0.4) * 4)
-                        .frame(maxWidth: .infinity, minHeight: 112)
-                        .background(.black, in: RoundedRectangle(cornerRadius: 12))
-                        .accessibilityHidden(true)
+                    if let avatar = charm.selectedAvatar {
+                        AvatarArt(avatar: avatar)
+                            .frame(width: 84, height: 84)
+                            .offset(y: sin(elapsed / 0.4) * 4)
+                            .frame(maxWidth: .infinity, minHeight: 112)
+                            .background(.black, in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityHidden(true)
+                    }
                 }
                 Button {
                     animationStart = animationStart == nil ? .now : nil
@@ -104,7 +85,6 @@ struct CharmAvatarView: View {
             }
             Section("Choose an avatar") {
                 LazyVGrid(columns: columns, spacing: 12) {
-                    option(nil)
                     ForEach(Array(charm.avatarLibrary.enumerated()), id: \.offset) { _, avatar in
                         option(avatar)
                     }
@@ -178,7 +158,7 @@ struct CharmAvatarView: View {
         }
     }
 
-    private func option(_ avatar: CharmAvatar?) -> some View {
+    private func option(_ avatar: CharmAvatar) -> some View {
         let selected = charm.selectedAvatar == avatar
         return Button { charm.selectAvatar(avatar) } label: {
             VStack(spacing: 8) {
@@ -187,7 +167,7 @@ struct CharmAvatarView: View {
                     .frame(width: 56, height: 56)
                     .background(.black, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
-                Text(avatar?.name ?? "Classic")
+                Text(avatar.name)
                     .font(.caption.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)

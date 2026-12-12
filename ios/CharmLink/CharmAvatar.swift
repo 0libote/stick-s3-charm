@@ -7,7 +7,6 @@ struct CharmAvatar: Codable, Equatable {
     }
 
     static let side = 12
-    static let classicPacket = Data([0xA1, 0] + Array(repeating: 0, count: 18))
 
     var version = 1
     var name: String
