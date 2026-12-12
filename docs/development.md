@@ -1,0 +1,88 @@
+# Development and releases
+
+[Back to setup](../README.md#build-your-charm) · [Hardware checks](#hardware-checks) · [Signing and releases](#publishing-bluetooth-firmware-updates)
+
+Run commands from the repository root.
+
+## Development checks
+
+GitHub Actions checks pull requests and pushes to `main`. It builds the Stick S3 firmware, packages a Bluetooth update with a disposable key, and builds the standard Charm Link iOS app without code signing. The bridge job runs the self-hosted integration test, checks hosted Worker syntax, and dry-runs the website bundle.
+
+Run the host tests and bridge checks from the repository root with Clang, Swift, and Node.js 24 installed:
+
+```sh
+bash scripts/test-firmware.sh
+bash scripts/test-ios.sh
+npm ci --prefix self-hosted
+npm test --prefix self-hosted
+node --check hosted-bridge/worker.mjs
+```
+
+## Hardware checks
+
+Use an iPhone and a Stick S3 to verify pairing, recording, Bluetooth firmware installation, and reconnect. Follow the [private Dot bridge setup](../self-hosted/README.md) for a live delivery check.
+
+### Recording
+
+For a recording smoke test, use a different spoken number for each clip so you can spot gaps and duplicates.
+
+1. Record a short clip and a clip longer than 30 seconds. Check the first and last words and verify one History entry per clip with a single engine selected.
+2. After granting permissions, repeat with the app backgrounded and with the phone locked. Unlock and check History and Diagnostics.
+3. With offline recording off, disconnect the Stick after live text appears, before releasing the button. Check for one partial entry and no automatic delivery. Reconnect, record again and check that the new entry contains only the new words.
+4. Favourite an entry, relaunch, search for it, then delete it from the filtered list. Verify unrelated entries remain after a second relaunch. Test clearing history only with disposable transcripts.
+
+### Offline sync
+
+Record two distinct phrases with Bluetooth off. Reboot after both saves and check the count. Reconnect, interrupt the download, then reconnect again. Expect both phrases once in History and an empty queue. Repeat with five clips, verify that a sixth is refused, and test a silent clip with retry and discard. Check that older firmware hides the offline controls and disabling offline mode restores USB capture.
+
+### Wake and recovery
+
+For firmware 1.8.0, enable offline recording and repeat the following on battery.
+
+1. Tap to wake in Toggle mode. Verify no clip starts. Let the Stick sleep again, then hold through wake, say a numbered phrase after **Local** appears and release. Check for one synced transcript, including when the phone reconnects mid-phrase.
+2. Start a live clip, speak a number, disable Bluetooth on the phone, wait for **Local**, then speak a second number and release. Reconnect and verify both numbers in one recovered transcript and no automatic delivery. Interrupt sync once and check for a single completed entry after retry.
+3. Repeat near the 30-second limit and with a full queue. Verify an uninterrupted live stream can exceed 30 seconds and that disconnecting after that point never queues a truncated recording. With a pending clip and a 15-second screen timeout, verify standby waits at least a minute unless auto power off intervenes.
+
+### Battery standby
+
+For a hardware check, unplug USB, set a 15-second screen timeout and disable auto power off. With an empty queue, verify the display goes dark and Bluetooth disconnects after roughly 15 idle seconds. Wake after 30 minutes and note the battery percentage before attaching USB. Send `I` to read the last sleep duration in seconds (`sleep_s`) and battery millivolts before sleep and at startup (`sleep_mv`, `wake_mv`). Repeat with **Keep Bluetooth awake** enabled at the same starting charge, brightness and workload. Compare battery percentage over several hours for a more useful estimate. The voltage readings are under different loads and do not measure current draw.
+
+### USB diagnostics
+
+The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. Firmware 1.2.3 also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript. Firmware 1.7.0 adds battery-only status, standby eligibility from settings, the deep-sleep count, wake cause and battery millivolts. Sending uppercase `S` over USB while idle with the screen off and no unread USB clip runs an eight-second deep-sleep test. The serial port disappears and returns after the timer wakes the Stick. Reopen the port and send `I` to check the incremented sleep count and timer wake cause (`wake=4`).
+
+## Publishing Bluetooth firmware updates
+
+Use one maintainer-controlled P-256 signing key for the initial USB build and its subsequent updates. Keep the private key outside the checkout. Before building, create the ignored public-key header from its PEM public key.
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out /secure/path/stick-signing.pem
+{
+  printf 'constexpr char firmwareUpdatePublicKey[] = R"PEM(\n'
+  openssl pkey -in /secure/path/stick-signing.pem -pubout
+  printf ')PEM";\n'
+} > firmware/src/firmware_update_key.h
+```
+
+Generate the key once. Use the same public-key header for later builds. Builds without the header do not expose Bluetooth firmware installation. USB-flash the first build with the public key and the project’s default two-slot partition table.
+
+For each update, set `firmwareVersion` in [main.cpp](../firmware/src/main.cpp), build with PlatformIO, and sign the application image with the matching version. This example signs version 1.4.1.
+
+```sh
+pio run -d firmware
+python3 firmware/tools/package_update.py \
+  firmware/.pio/build/m5stack-sticks3/firmware.bin 1.4.1 \
+  /secure/path/stick-signing.pem /tmp/stick-s3.charmfw
+```
+
+Attach `stick-s3.charmfw` to the GitHub release tagged `firmware-v1.4.1`. Once the asset is available, set both `firmware` and `firmwareOTA` to `"1.4.1"` in [versions.json](../versions.json). On a physical Stick, verify that the phone reconnects and reports the new version, an interrupted transfer leaves the old version bootable, and the USB recovery path works.
+
+When publishing an update, keep the component’s reported version, the iOS bundled baseline, and `versions.json` in sync.
+
+## Contributing avatars
+
+Use **Import avatar JSON** to open a face from Files. To contribute a face to the repo, export it from the app or copy [Sprout](../avatars/sprout.json) as a starting point. Put the finished file in [avatars](../avatars/) with a unique filename. The iOS build loads that folder automatically. Use a name of up to 40 characters, one of `ice`, `mint`, `amber`, or `lavender`, and twelve rows of twelve characters. A `#` fills a pixel and a `.` leaves it empty. The format version is `1`.
+
+For a built-in animation, pair the avatar with a matching file in [avatars/motion](../avatars/motion/). Each step lasts 100 ms and contains the pose number (0 for the base art, 1–3 for alternate poses), then horizontal and vertical offsets in screen pixels. Run `python3 scripts/build-avatars.py` to refresh the firmware and website assets.
+
+Firmware 1.3.0 or later remembers the selected face. Older builds without the new animations still display the pixel art with their original motion.

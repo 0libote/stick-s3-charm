@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT
 
+python3 scripts/build-avatars.py --check
+
 for source in firmware/test/*.cpp; do
   name=$(basename "$source" .cpp)
   printf 'Running %s\n' "$name"

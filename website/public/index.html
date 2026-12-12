@@ -7,13 +7,12 @@
   <meta name="theme-color" content="#d4edff">
   <title>Stick S3 Charm — A pocket voice companion</title>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/preview.js"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
       <symbol id="sprout" viewBox="0 0 12 12"><path fill="currentColor" d="M7 0h2v1H7ZM6 1h3v1H6ZM5 2h2v1H5ZM5 3h1v1H5ZM3 4h6v1H3ZM2 5h8v1H2ZM1 6h10v1H1ZM1 7h2v1H1ZM4 7h4v1H4ZM9 7h2v1H9ZM1 8h2v1H1ZM4 8h4v1H4ZM9 8h2v1H9ZM1 9h10v1H1ZM2 10h3v1H2ZM7 10h3v1H7ZM3 11h6v1H3Z"/></symbol>
-      <symbol id="ember" viewBox="0 0 12 12"><path fill="currentColor" d="M6 0h1v1H6ZM5 1h2v1H5ZM4 2h3v1H4ZM9 2h1v1H9ZM4 3h6v1H4ZM3 4h7v1H3ZM2 5h9v1H2ZM2 6h9v1H2ZM2 7h2v1H2ZM5 7h3v1H5ZM9 7h2v1H9ZM2 8h2v1H2ZM5 8h3v1H5ZM9 8h2v1H9ZM3 9h7v1H3ZM4 10h2v1H4ZM7 10h2v1H7ZM5 11h3v1H5Z"/></symbol>
-      <symbol id="orbit" viewBox="0 0 12 12"><path fill="currentColor" d="M4 1h4v1H4ZM3 2h6v1H3ZM2 3h8v1H2ZM2 4h2v1H2ZM5 4h2v1H5ZM8 4h2v1H8ZM1 5h3v1H1ZM5 5h2v1H5ZM8 5h3v1H8ZM0 6h4v1H0ZM5 6h2v1H5ZM8 6h4v1H8ZM1 7h10v1H1ZM2 8h2v1H2ZM8 8h2v1H8ZM3 9h6v1H3ZM4 10h4v1H4Z"/></symbol>
       <symbol id="arrow" viewBox="0 0 24 24">
         <path d="M5 12h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
       </symbol>
@@ -51,16 +50,12 @@
                 <path d="M112 14h10v5h-10zm13 1h2v3h-2z"/>
                 <text x="68" y="184" text-anchor="middle" font-size="17" font-weight="bold">Ready</text>
               </g>
-              <use class="face sprout" href="#sprout" x="20" y="51" width="96" height="96"/>
-              <use class="face ember" href="#ember" x="20" y="51" width="96" height="96"/>
-              <use class="face orbit" href="#orbit" x="20" y="51" width="96" height="96"/>
+              <use class="fallback" href="#sprout" color="#67ffbe" x="20" y="51" width="96" height="96"/>
+              <path class="face"/>
             </g>
           </svg>
-          <fieldset>
+          <fieldset hidden>
             <legend>Preview an avatar</legend>
-            <label><input type="radio" name="face" value="sprout" checked><svg aria-hidden="true"><use href="#sprout"/></svg>Sprout</label>
-            <label><input type="radio" name="face" value="ember"><svg aria-hidden="true"><use href="#ember"/></svg>Ember</label>
-            <label><input type="radio" name="face" value="orbit"><svg aria-hidden="true"><use href="#orbit"/></svg>Orbit</label>
           </fieldset>
         </div>
       </div>

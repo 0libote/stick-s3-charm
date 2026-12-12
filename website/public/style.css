@@ -61,19 +61,12 @@ p { color: #415572; }
 }
 .preview::before { left: 14%; top: 57%; }
 .preview::after { right: 23%; top: 8%; width: 22px; }
-.face { display: none; }
-.sprout { color: #67ffbe; }
-.ember { color: #ffb642; }
-.orbit { color: #bcabff; }
-.preview:has([value="sprout"]:checked) .sprout,
-.preview:has([value="ember"]:checked) .ember,
-.preview:has([value="orbit"]:checked) .orbit { display: inline; }
-fieldset { margin: 0; padding: 5px; border: 1px solid #fff; border-radius: 99px; background: #ffffffd9; box-shadow: 0 5px 15px #31588a17; display: flex; }
+fieldset:not([hidden]) {
+  margin: 0; padding: 5px; border: 1px solid #fff; border-radius: 24px; background: #ffffffd9;
+  box-shadow: 0 5px 15px #31588a17; display: grid; grid-template-columns: repeat(3, 1fr);
+}
 label { cursor: pointer; font-size: .875rem; font-weight: 650; gap: .4rem; padding: .6rem .9rem; border-radius: 99px; }
 label svg { width: 22px; height: 22px; }
-label:first-of-type svg { color: #139c71; }
-label:nth-of-type(2) svg { color: #ed8622; }
-label:last-of-type svg { color: #8365da; }
 label:hover { background: #e8f2ff; }
 label:has(:checked) { background: var(--ink); color: white; }
 label:has(:checked) svg { filter: brightness(1.55); }
@@ -124,5 +117,5 @@ h3 { font-size: 1.3rem; letter-spacing: -.035em; }
 }
 @media (max-width: 380px) {
   nav a[href="#setup"] { display: none; }
-  label { padding-inline: .4rem; gap: .25rem; }
+  label { padding-inline: .3rem; gap: .25rem; }
 }

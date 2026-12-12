@@ -29,6 +29,32 @@ struct AvatarArt: View {
     }
 }
 
+struct AvatarPreview: View {
+    let avatar: CharmAvatar
+    var animated = true
+    var replay = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var step = 0
+
+    var body: some View {
+        let motion = AvatarMotion.bundled[avatar.packet] ?? .hop
+        let playing = animated && !reduceMotion
+        let frame = playing && motion.steps.indices.contains(step) ? motion.steps[step] : [0, 0, 0]
+        var pose = avatar
+        pose.pixels = frame[0] == 0 ? avatar.pixels : motion.poses[frame[0] - 1]
+        return AvatarArt(avatar: pose)
+            .offset(x: CGFloat(frame[1]), y: CGFloat(frame[2]))
+            .task(id: playing ? replay : nil) {
+                step = 0
+                guard playing else { return }
+                for index in motion.steps.indices.dropFirst() {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    step = index
+                }
+            }
+    }
+}
+
 private struct AvatarDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.json]
     let data: Data
@@ -58,29 +84,24 @@ struct CharmAvatarView: View {
     @State private var error: String?
     @State private var seed: CharmAvatar?
     @State private var confirmingDelete = false
-    @State private var animationStart: Date?
+    @State private var replay = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let columns = [GridItem(.adaptive(minimum: 82), spacing: 12)]
 
     var body: some View {
         List {
             Section("Preview") {
-                TimelineView(.animation(minimumInterval: 0.066, paused: animationStart == nil)) { context in
-                    let elapsed = animationStart.map { max(0, context.date.timeIntervalSince($0)) } ?? 0
-                    if let avatar = charm.selectedAvatar {
-                        AvatarArt(avatar: avatar)
-                            .frame(width: 84, height: 84)
-                            .offset(y: sin(elapsed / 0.4) * 4)
-                            .frame(maxWidth: .infinity, minHeight: 112)
-                            .background(.black, in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityHidden(true)
+                if let avatar = charm.selectedAvatar {
+                    AvatarPreview(avatar: avatar, replay: replay)
+                        .id(avatar.packet)
+                        .frame(width: 84, height: 84)
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                        .background(.black, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    if !reduceMotion {
+                        Button("Replay animation", systemImage: "arrow.clockwise") { replay += 1 }
                     }
-                }
-                Button {
-                    animationStart = animationStart == nil ? .now : nil
-                } label: {
-                    Label(animationStart == nil ? "Play animation" : "Stop animation",
-                          systemImage: animationStart == nil ? "play.fill" : "stop.fill")
                 }
             }
             Section("Choose an avatar") {
@@ -131,7 +152,6 @@ struct CharmAvatarView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Avatars")
         .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { animationStart = nil }
         .sheet(isPresented: $editing) {
             AvatarEditor(seed: seed) { charm.addAvatar($0) }
         }
@@ -160,7 +180,9 @@ struct CharmAvatarView: View {
 
     private func option(_ avatar: CharmAvatar) -> some View {
         let selected = charm.selectedAvatar == avatar
-        return Button { charm.selectAvatar(avatar) } label: {
+        return Button {
+            if selected { replay += 1 } else { charm.selectAvatar(avatar) }
+        } label: {
             VStack(spacing: 8) {
                 AvatarArt(avatar: avatar)
                     .frame(width: 44, height: 44)

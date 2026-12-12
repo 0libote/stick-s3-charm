@@ -363,7 +363,6 @@ private struct StickDisplayPreview: View {
     @State private var hideBattery: Bool?
     @State private var screen = Screen.ready
     @State private var previewTalkMode: TalkMode?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var currentLayout: StickSettings.DisplayLayout {
         layout ?? charm.deviceInfo.map { $0.supportsDisplayLayout ? $0.settings.layout : .classic } ?? .focus
@@ -376,12 +375,10 @@ private struct StickDisplayPreview: View {
     var body: some View {
         Form {
             Section {
-                TimelineView(.animation(minimumInterval: 0.066, paused: !currentAnimation || reduceMotion)) { timeline in
-                    display(at: timeline.date)
-                        .frame(width: 162, height: 288)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
+                display
+                    .frame(width: 162, height: 288)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                 Picker("Preview state", selection: $screen) {
                     ForEach(Screen.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -425,13 +422,10 @@ private struct StickDisplayPreview: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func display(at date: Date) -> some View {
+    private var display: some View {
         let classic = currentLayout == .classic
         let compact = !classic && screen.active
         let minimal = compact && currentLayout == .minimal
-        let motion = currentAnimation && !reduceMotion
-        let time = date.timeIntervalSinceReferenceDate
-        let bob = motion ? CGFloat(Int(sin(time / 0.4) * 4)) : 0
         let background = color(0x0863)
         let muted = color(0xBDF7)
         let ice = color(0xA6DF)
@@ -492,8 +486,9 @@ private struct StickDisplayPreview: View {
                 }
                 if !minimal, let avatar = charm.selectedAvatar {
                     let size: CGFloat = compact ? 60 : 84
-                    let y: CGFloat = (classic ? 103 : compact ? 79 : 101) + bob
-                    AvatarArt(avatar: avatar)
+                    let y: CGFloat = (classic ? 103 : compact ? 79 : 101)
+                    AvatarPreview(avatar: avatar, animated: currentAnimation)
+                        .id(screen)
                         .frame(width: size, height: size).position(x: 67, y: y)
                 }
                 if !classic && screen.recording {

@@ -13,7 +13,7 @@
 #include "capture.h"
 #include <soc/rtc.h>
 #include <esp_private/esp_clk.h>
-#include "avatar.h"
+#include "avatar_motion.h"
 #include "ima_adpcm.h"
 #include "firmware_update.h"
 #include <Preferences.h>
@@ -524,11 +524,10 @@ void updateAudio(uint32_t now) {
     announceAudio();
 }
 
-void drawFace(uint32_t now) {
+void drawFace(uint32_t now, unsigned motionTime) {
     frame.fillScreen(background);
     const bool phoneLinked = linked;
     const bool classic = deviceSettings.layout == charm::DisplayLayout::Classic;
-    const bool animate = deviceSettings.flags & charm::animation;
     const uint16_t muted = 0xBDF7;
     const uint16_t mint = 0x7FF6;
     const uint16_t amber = 0xFD6E;
@@ -634,14 +633,14 @@ void drawFace(uint32_t now) {
             deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
     }
     const bool compact = !classic && active;
-    const int y = (classic ? 103 : compact ? 79 : 101)
-        + (animate ? static_cast<int>(sin(now / 400.0f) * 4) : 0);
     if (deviceSettings.layout != charm::DisplayLayout::Minimal || !active) {
+        const auto pose = charm::avatarFrame(avatar, motionTime);
+        const int y = (classic ? 103 : compact ? 79 : 101) + pose.y;
         constexpr uint16_t palette[] = {readyColor, mint, amber, 0xD5FF};
         const int pixel = compact ? 5 : 7;
         for (unsigned i = 0; i < 144; ++i) {
-            if (avatar[2 + i / 8] & (0x80 >> (i % 8))) {
-                frame.fillRect(67 + (int(i % 12) - 6) * pixel, y + (int(i / 12) - 6) * pixel,
+            if (pose.pixels[2 + i / 8] & (0x80 >> (i % 8))) {
+                frame.fillRect(67 + pose.x + (int(i % 12) - 6) * pixel, y + (int(i / 12) - 6) * pixel,
                                pixel, pixel, palette[avatar[1]]);
             }
         }
@@ -960,11 +959,17 @@ void loop() {
     }
     static uint32_t lastFrame = 0;
     const bool dimmed = brightness < deviceSettings.brightness;
-    const uint32_t frameInterval = (deviceSettings.flags & charm::animation) && !dimmed ? 66 : 250;
+    static uint32_t motionStart = 0;
+    if (settingsChanged || brightnessChanged) motionStart = now;
+    const unsigned motionTime = (deviceSettings.flags & charm::animation) && !dimmed
+        ? (now - motionStart) % charm::motionPeriod : charm::motionDuration;
+    static unsigned lastStep = 0;
+    const unsigned step = motionTime < charm::motionDuration ? motionTime / 100 : 0;
     if (brightness && now - panelWokeAt >= panelWakeMs &&
-        (brightnessChanged || lastFrame < panelWokeAt || now - lastFrame >= frameInterval)) {
+        (brightnessChanged || settingsChanged || lastFrame < panelWokeAt || step != lastStep || now - lastFrame >= 250)) {
+        lastStep = step;
         lastFrame = now;
-        drawFace(now);
+        drawFace(now, motionTime);
     }
     updateLock.unlock();
     delay(idle ? 20 : audioState == AudioState::Idle && !transferring ? 12 : 5);

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">Stick S3 Charm</title>
+  <desc id="desc">A pocket voice companion. Sprout smiles from the screen of a StickS3 above pixel clouds.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#cbe8ff"/>
+      <stop offset=".64" stop-color="#eaf7ff"/>
+      <stop offset="1" stop-color="#b8dfff"/>
+    </linearGradient>
+    <path id="cloud" fill="#fff" d="M0 8h2V6h4V4h3V2h2V0h7v2h2v3h4V4h3v2h2v2h1v2H0Z"/>
+    <path id="star" fill="#439aff" d="M-3-12h6v6h3v3h6v6H6v3H3v6h-6V6h-3V3h-6v-6h6v-3h3Z"/>
+  </defs>
+  <rect width="1200" height="330" fill="url(#sky)"/>
+  <use href="#cloud" transform="translate(525 36) scale(4)" opacity=".75"/>
+  <use href="#cloud" transform="translate(1055 101) scale(6)" opacity=".85"/>
+  <g transform="translate(0 200) scale(5)">
+  <path fill="#fff" opacity=".48" d="M0 3h5v2h4v3h3v4h7v-2h6v2h4v3h3v3h9v-2h8v2h4v3h13v2h20v-3h7v-2h6v-3h5v-3h9v2h5v3h8v-2h5v-2h4v-3h7v2h4v3h3v4h9v2h10v2h30v-3h5v-3h6v-5h4v-2h7v2h3V8h4V4h5V2h8v24H0Z"/>
+  <path fill="#fff" d="M0 10h6v2h3v4h5v-2h5v2h3v3h4v3h8v-2h5v-2h6v2h3v2h3v2h17v-1h7v1h19v-2h5v-3h5v-2h7v2h4v3h7v-2h5v-2h6v-3h6v2h4v4h3v2h11v1h35v-2h6v-2h8v2h5v-3h4v-4h7v2h4v-3h3v-3h5V8h6v18H0Z"/>
+  </g>
+  <g font-family="system-ui, sans-serif">
+    <text x="79" y="155" fill="#102344" font-size="86" font-weight="800" letter-spacing="-5">Stick S3 Charm</text>
+    <text x="84" y="214" fill="#105de5" font-size="40" font-weight="650" letter-spacing="-1.5">A pocket voice companion.</text>
+  </g>
+  <use href="#star" x="779" y="221"/>
+  <use href="#star" x="1015" y="54"/>
+  <use href="#star" transform="translate(1085 210) scale(.65)"/>
+  <g transform="translate(914 165) rotate(-17)">
+    <rect x="-82" y="-120" width="156" height="266" rx="24" fill="#609bd2" opacity=".22"/>
+    <rect x="-80" y="-128" width="156" height="264" rx="24" fill="#091426"/>
+    <rect x="-84" y="-58" width="10" height="39" rx="4" fill="#435572"/>
+    <rect x="-73" y="-133" width="152" height="262" rx="22" fill="#263852" stroke="#102344" stroke-width="5"/>
+    <rect x="-54" y="-112" width="114" height="174" rx="8" fill="#091426"/>
+    <path d="M24-98h21v10H24zm23 3h3v4h-3z" fill="#cbe8ff"/>
+    <path fill="#67ffbe" transform="translate(-39 -64) scale(7)" d="M7 0h2v2H6V1h1zM5 2h2v1H6v1H5zM3 4h6v1h1v1h1v4h-1v1H7v-1H5v1H2v-1H1V6h1V5h1zM3 7v2h1V7zm5 0v2h1V7zM3 11h6v1H3z"/>
+    <rect x="-38" y="81" width="82" height="24" rx="12" fill="#091426"/>
+    <rect x="-34" y="84" width="74" height="15" rx="7" fill="#23bfff"/>
+  </g>
+  <path d="M718 130v10m12-24v38m12-54v70m12-51v32m12-44v56m12-37v18" stroke="#105de5" stroke-width="7" stroke-linecap="round"/>
+</svg>

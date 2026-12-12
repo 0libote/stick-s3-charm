@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 148" width="1080" height="148">
+  <rect width="1080" height="148" fill="#102344" rx="20"/>
+  <path transform="translate(24 22) scale(6)" fill="#67ffbe" d="M7 0h2v1H7ZM6 1h3v1H6ZM5 2h2v1H5ZM5 3h1v1H5ZM3 4h6v1H3ZM2 5h8v1H2ZM1 6h10v1H1ZM1 7h2v1H1ZM4 7h4v1H4ZM9 7h2v1H9ZM1 8h2v1H1ZM4 8h4v1H4ZM9 8h2v1H9ZM1 9h10v1H1ZM2 10h3v1H2ZM7 10h3v1H7ZM3 11h6v1H3Z"/>
+  <text x="60" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Sprout</text>
+  <path transform="translate(144 22) scale(6)" fill="#91daff" d="M2 0h2v1H2ZM8 0h2v1H8ZM2 1h2v1H2ZM8 1h2v1H8ZM2 2h2v1H2ZM8 2h2v1H8ZM2 3h2v1H2ZM8 3h2v1H8ZM2 4h8v1H2ZM1 5h10v1H1ZM1 6h2v1H1ZM4 6h4v1H4ZM9 6h2v1H9ZM1 7h2v1H1ZM4 7h4v1H4ZM9 7h2v1H9ZM1 8h4v1H1ZM7 8h4v1H7ZM2 9h8v1H2ZM3 10h6v1H3ZM2 11h3v1H2ZM7 11h3v1H7Z"/>
+  <text x="180" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Bun</text>
+  <path transform="translate(264 22) scale(6)" fill="#c5afff" d="M3 1h1v1H3ZM8 1h1v1H8ZM3 2h2v1H3ZM7 2h2v1H7ZM0 3h1v1H0ZM3 3h6v1H3ZM11 3h1v1H11ZM0 4h2v1H0ZM3 4h6v1H3ZM10 4h2v1H10ZM0 5h4v1H0ZM5 5h2v1H5ZM8 5h4v1H8ZM0 6h4v1H0ZM5 6h2v1H5ZM8 6h4v1H8ZM1 7h10v1H1ZM1 8h2v1H1ZM4 8h4v1H4ZM9 8h2v1H9ZM1 9h1v1H1ZM4 9h1v1H4ZM7 9h1v1H7ZM10 9h1v1H10Z"/>
+  <text x="300" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Echo</text>
+  <path transform="translate(384 22) scale(6)" fill="#ffbd55" d="M6 0h1v1H6ZM5 1h2v1H5ZM4 2h3v1H4ZM9 2h1v1H9ZM4 3h6v1H4ZM3 4h7v1H3ZM2 5h9v1H2ZM2 6h9v1H2ZM2 7h2v1H2ZM5 7h3v1H5ZM9 7h2v1H9ZM2 8h2v1H2ZM5 8h3v1H5ZM9 8h2v1H9ZM3 9h7v1H3ZM4 10h2v1H4ZM7 10h2v1H7ZM5 11h3v1H5Z"/>
+  <text x="420" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Ember</text>
+  <path transform="translate(504 22) scale(6)" fill="#c5afff" d="M4 0h4v1H4ZM2 1h8v1H2ZM1 2h10v1H1ZM1 3h10v1H1ZM0 4h4v1H0ZM5 4h2v1H5ZM8 4h4v1H8ZM0 5h4v1H0ZM5 5h2v1H5ZM8 5h4v1H8ZM0 6h12v1H0ZM1 7h10v1H1ZM2 8h1v1H2ZM5 8h2v1H5ZM9 8h1v1H9ZM1 9h2v1H1ZM5 9h2v1H5ZM9 9h2v1H9ZM1 10h1v1H1ZM4 10h2v1H4ZM10 10h1v1H10ZM2 11h1v1H2ZM7 11h1v1H7ZM9 11h1v1H9Z"/>
+  <text x="540" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Inky</text>
+  <path transform="translate(624 22) scale(6)" fill="#ffbd55" d="M1 1h1v1H1ZM8 1h1v1H8ZM1 2h2v1H1ZM7 2h2v1H7ZM1 3h8v1H1ZM1 4h8v1H1ZM1 5h2v1H1ZM4 5h2v1H4ZM7 5h2v1H7ZM11 5h1v1H11ZM1 6h2v1H1ZM4 6h2v1H4ZM7 6h2v1H7ZM11 6h1v1H11ZM1 7h4v1H1ZM6 7h3v1H6ZM10 7h2v1H10ZM2 8h9v1H2ZM3 9h7v1H3ZM3 10h2v1H3ZM7 10h2v1H7Z"/>
+  <text x="660" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Miso</text>
+  <path transform="translate(744 22) scale(6)" fill="#c5afff" d="M4 1h4v1H4ZM3 2h6v1H3ZM2 3h8v1H2ZM2 4h2v1H2ZM5 4h2v1H5ZM8 4h2v1H8ZM1 5h3v1H1ZM5 5h2v1H5ZM8 5h3v1H8ZM0 6h4v1H0ZM5 6h2v1H5ZM8 6h4v1H8ZM1 7h10v1H1ZM2 8h2v1H2ZM8 8h2v1H8ZM3 9h6v1H3ZM4 10h4v1H4Z"/>
+  <text x="780" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Orbit</text>
+  <path transform="translate(864 22) scale(6)" fill="#ffbd55" d="M0 1h1v1H0ZM2 1h1v1H2ZM9 1h1v1H9ZM11 1h1v1H11ZM0 2h3v1H0ZM9 2h3v1H9ZM1 3h1v1H1ZM4 3h1v1H4ZM7 3h1v1H7ZM10 3h1v1H10ZM1 4h1v1H1ZM4 4h1v1H4ZM7 4h1v1H7ZM10 4h1v1H10ZM2 5h8v1H2ZM1 6h10v1H1ZM1 7h3v1H1ZM8 7h3v1H8ZM2 8h8v1H2ZM1 9h2v1H1ZM5 9h2v1H5ZM9 9h2v1H9ZM0 10h1v1H0ZM3 10h2v1H3ZM7 10h2v1H7ZM11 10h1v1H11Z"/>
+  <text x="900" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Snap</text>
+  <path transform="translate(984 22) scale(6)" fill="#91daff" d="M4 1h4v1H4ZM3 2h6v1H3ZM2 3h8v1H2ZM2 4h2v1H2ZM5 4h2v1H5ZM8 4h2v1H8ZM2 5h2v1H2ZM5 5h2v1H5ZM8 5h2v1H8ZM1 6h10v1H1ZM0 7h4v1H0ZM8 7h4v1H8ZM0 8h1v1H0ZM2 8h8v1H2ZM11 8h1v1H11ZM2 9h8v1H2ZM2 10h3v1H2ZM7 10h3v1H7ZM2 11h1v1H2ZM8 11h2v1H8Z"/>
+  <text x="1020" y="125" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="20">Wisp</text>
+</svg>

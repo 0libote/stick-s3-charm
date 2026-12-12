@@ -54,3 +54,28 @@ struct CharmAvatar: Codable, Equatable {
             }
     }
 }
+
+struct AvatarMotion: Decodable {
+    let poses: [[String]]
+    let steps: [[Int]]
+
+    static let bundled = Bundle.main.resourceURL.map { library($0.appendingPathComponent("avatars")) } ?? [:]
+
+    static func library(_ directory: URL) -> [Data: Self] {
+        let folder = directory.appendingPathComponent("motion")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var result: [Data: Self] = [:]
+        for file in files where file.pathExtension == "json" {
+            guard let bytes = try? Data(contentsOf: directory.appendingPathComponent(file.lastPathComponent)),
+                  let avatar = try? CharmAvatar.read(bytes),
+                  let data = try? Data(contentsOf: file),
+                  let motion = try? JSONDecoder().decode(Self.self, from: data),
+                  motion.steps.allSatisfy({ $0.count == 3 && (0...motion.poses.count).contains($0[0]) })
+            else { continue }
+            result[avatar.packet] = motion
+        }
+        return result
+    }
+
+    static let hop = AvatarMotion(poses: [], steps: [0, 2, 3, -2, -7, -10, -11, -10, -7, -2, 2, 1, 0].map { [0, 0, $0] })
+}

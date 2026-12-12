@@ -34,7 +34,18 @@ precondition(CharmDeviceInfo(Data(batteryReport + [62, 6])) == nil)
 
 
 let avatars = CharmAvatar.library(URL(fileURLWithPath: "avatars", isDirectory: true))
-precondition(Set(avatars.map(\.name)).isSuperset(of: ["Sprout", "Orbit", "Ember"]))
+precondition(Set(avatars.map(\.name)).isSuperset(of: ["Sprout", "Orbit", "Ember", "Miso", "Echo", "Bun", "Inky", "Snap", "Wisp"]))
+let motions = AvatarMotion.library(URL(fileURLWithPath: "avatars", isDirectory: true))
+precondition(motions.count >= 9)
+for avatar in avatars {
+    guard let motion = motions[avatar.packet] else { continue }
+    precondition(motion.steps.count == 20 && motion.steps.last == [0, 0, 0])
+    for pixels in motion.poses {
+        var pose = avatar
+        pose.pixels = pixels
+        precondition(pose.isValid && pose != avatar)
+    }
+}
 let sprout = avatars.first(where: { $0.name == "Sprout" })!
 precondition(sprout.packet.count == 20 && sprout.packet.prefix(2) == Data([0xa1, 1]))
 precondition(CharmAvatar.checksum(sprout.packet) == 0xd4fa)
