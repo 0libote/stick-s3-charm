@@ -164,3 +164,39 @@ struct Version: Decodable, Comparable, CustomStringConvertible {
     }
 }
 
+
+struct BatteryDiagnostics {
+    static let minimumFirmware = Version(components: [1, 8, 2])
+    let received = Date()
+    let active: Bool
+    let awake, asleep, startMV, endMV, currentMV: Int
+    let start, end, raw, level: Int?
+
+    var duration: Int { awake + asleep }
+    var hourlyDrop: Double? {
+        guard duration >= 1800, let start, let end, start >= end else { return nil }
+        return Double(start - end) * 3600 / Double(duration)
+    }
+
+    init?(_ data: Data) {
+        let b = Array(data)
+        guard b.count == 20, b[0] == 1, b[1] <= 1,
+              [2, 3, 18, 19].allSatisfy({ b[$0] <= 100 || b[$0] == 255 }) else { return nil }
+        func number(_ index: Int, _ count: Int = 2) -> Int {
+            b[index..<(index + count)].reversed().reduce(0) { ($0 << 8) | Int($1) }
+        }
+        func percent(_ index: Int) -> Int? { b[index] == 255 ? nil : Int(b[index]) }
+        active = b[1] == 1
+        start = percent(2)
+        end = percent(3)
+        awake = number(4, 4)
+        asleep = number(8, 4)
+        startMV = number(12)
+        endMV = number(14)
+        currentMV = number(16)
+        raw = percent(18)
+        level = percent(19)
+        guard (start != nil && end != nil && startMV > 0 && endMV > 0) ||
+            (!active && start == nil && end == nil && startMV == 0 && endMV == 0 && duration == 0) else { return nil }
+    }
+}

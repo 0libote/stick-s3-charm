@@ -28,7 +28,7 @@ constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
-constexpr uint8_t firmwareVersion[] = {1, 8, 0};
+constexpr uint8_t firmwareVersion[] = {1, 8, 2};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -60,6 +60,8 @@ charm::Avatar avatar = charm::defaultAvatar;
 charm::Avatar pendingAvatar{};
 std::mutex avatarMutex;
 BLECharacteristic *displayInfoCharacteristic;
+BLECharacteristic *batteryCharacteristic = nullptr;
+int batteryMv = 0;
 constexpr size_t bleChunkBytes = 480;
 
 constexpr uint16_t readyColor = 0xA6DF;
@@ -80,7 +82,8 @@ uint32_t tappedAt = 0;
 bool hasTapped = false;
 int batteryPercent = -1;
 int rawBatteryPercent = -1;
-charm::BatteryEstimate batteryEstimate;
+RTC_DATA_ATTR charm::BatteryEstimate batteryEstimate;
+RTC_DATA_ATTR charm::BatterySession batterySession;
 int appliedLedState = -1;
 int appliedBrightness = -1;
 
@@ -181,10 +184,29 @@ SettingsCallbacks settingsCallbacks;
 int sampleBattery() {
     rawBatteryPercent = M5.Power.getBatteryLevel();
     m5::M5PM1_Class::pwr_src_t source;
-    batteryOnly = M5.getBoard() == m5::board_t::board_M5StickS3
-        && M5.Power.M5pm1.getPowerSource(&source)
-        && source == m5::M5PM1_Class::battery;
-    return batteryEstimate.update(rawBatteryPercent, batteryOnly);
+    const bool validSource = M5.getBoard() == m5::board_t::board_M5StickS3
+        && M5.Power.M5pm1.getPowerSource(&source);
+    batteryOnly = validSource && source == m5::M5PM1_Class::battery;
+    const int level = batteryEstimate.update(rawBatteryPercent, batteryOnly || !validSource);
+    batteryMv = M5.Power.getBatteryVoltage();
+    if (validSource) {
+        batterySession.sample(millis(), batteryOnly, batteryMv, level);
+    }
+    if (batteryCharacteristic) {
+        auto report = batterySession.report(batteryMv, rawBatteryPercent, level);
+        batteryCharacteristic->setValue(report.data(), report.size());
+    }
+    return level;
+}
+
+void powerOff() {
+    if (batterySession.active) {
+        batterySession.advance(millis());
+        auto snapshot = batterySession;
+        snapshot.active = false;
+        preferences.putBytes("battery1", &snapshot, sizeof(snapshot));
+    }
+    M5.Power.powerOff();
 }
 
 void publishDeviceInfo() {
@@ -255,6 +277,13 @@ void updateUsb() {
                 unsigned(batteryOnly), unsigned(!deviceSettings.keepConnected && deviceSettings.timeout),
                 unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()),
                 unsigned(sleptSeconds), sleepVoltage, wakeVoltage);
+        } else if (command == 'B') {
+            batterySession.advance(millis());
+            const auto& session = batterySession;
+            Serial.printf("CHARM BATTERY active=%u awake_s=%llu asleep_s=%llu start_mv=%d end_mv=%d start_pct=%d end_pct=%d\n",
+                unsigned(session.active), (unsigned long long)(session.awakeMs / 1000),
+                (unsigned long long)(session.sleepMs / 1000), session.startMv, session.endMv,
+                session.startPercent, session.endPercent);
         } else if (command == 'S') {
             standbyTest = true;
         }
@@ -300,6 +329,7 @@ void updateAudio(uint32_t now) {
         audioStateSince = now;
         savedAt = 0;
         localClipSamples = 0;
+        if (getCpuFrequencyMhz() != 160) setCpuFrequencyMhz(160);
         if ((disconnected && (!offline.healthy || offline.full() || !localClip)) || !M5.Mic.begin()) {
             audioState = AudioState::Error;
             ++audioErrors;
@@ -601,6 +631,7 @@ void enterStandby(std::unique_lock<std::mutex> &lock, uint64_t timerUs, bool tes
     sleepVoltage = M5.Power.getBatteryVoltage();
     // The RTC slow clock continues across deep sleep even when wall time resets.
     sleepClockPeriod = esp_clk_slowclk_cal_get();
+    batterySession.advance(millis());
     sleepStartTicks = rtc_time_get();
     timedTest = test;
     ++standbyCount;
@@ -616,17 +647,25 @@ void setup() {
         rtc_gpio_deinit(wakeButton);
         if (wake == ESP_SLEEP_WAKEUP_EXT1) wakePress.arm();
         const uint64_t ticks = rtc_time_get() - sleepStartTicks;
-        sleptSeconds = rtc_time_slowclk_to_us(ticks, sleepClockPeriod) / 1000000ULL;
+        const auto elapsedUs = rtc_time_slowclk_to_us(ticks, sleepClockPeriod);
+        sleptSeconds = elapsedUs / 1000000ULL;
+        batterySession.wake(elapsedUs / 1000ULL);
     }
     auto config = M5.config();
+    config.output_power = false;
     config.internal_spk = false;
     config.internal_imu = false;
     M5.begin(config);
     setCpuFrequencyMhz(160);
+    const bool havePreferences = preferences.begin("charm", false);
+    if (havePreferences && wake == ESP_SLEEP_WAKEUP_UNDEFINED &&
+        preferences.isKey("battery1") && preferences.getBytesLength("battery1") == sizeof(batterySession)) {
+        preferences.getBytes("battery1", &batterySession, sizeof(batterySession));
+    }
     batteryPercent = sampleBattery();
     wakeVoltage = M5.Power.getBatteryVoltage();
     if (wake == ESP_SLEEP_WAKEUP_TIMER && !timedTest && batteryOnly && digitalRead(wakeButton)) {
-        M5.Power.powerOff();
+        powerOff();
     }
     timedTest = false;
     Serial.setTxBufferSize(1024);
@@ -635,7 +674,7 @@ void setup() {
     localClip = static_cast<int16_t *>(heap_caps_malloc(
         charm::OfflineQueue::maxBytes * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     M5.Display.setRotation(0);
-    if (preferences.begin("charm", false)) {
+    if (havePreferences) {
         offline.begin(preferences);
         charm::Avatar savedAvatar{};
         if (preferences.isKey("avatar") && preferences.getBytes("avatar", savedAvatar.data(), savedAvatar.size()) == savedAvatar.size()
@@ -664,6 +703,7 @@ void setup() {
     const auto reserveSlot = [service](const char *id) {
         auto *slot = service->createCharacteristic(id, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
         slot->addDescriptor(new BLE2902());
+        return slot;
     };
     reserveSlot("F6913070-39B1-4FA6-BDAC-160DEEDD2A02");
     tapCharacteristic = service->createCharacteristic(tapId, BLECharacteristic::PROPERTY_NOTIFY);
@@ -680,7 +720,10 @@ void setup() {
     auto *settingsCharacteristic = service->createCharacteristic(settingsId, BLECharacteristic::PROPERTY_WRITE);
     settingsCharacteristic->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
     settingsCharacteristic->setCallbacks(&settingsCallbacks);
-    reserveSlot("F6913070-39B1-4FA6-BDAC-160DEEDD2A07");
+    batteryCharacteristic = reserveSlot("F6913070-39B1-4FA6-BDAC-160DEEDD2A07");
+    batteryCharacteristic->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED);
+    auto report = batterySession.report(batteryMv, rawBatteryPercent, batteryPercent);
+    batteryCharacteristic->setValue(report.data(), report.size());
     if (firmwareUpdate.available()) {
         auto *update = service->createCharacteristic(firmwareUpdateId,
             BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
@@ -814,7 +857,7 @@ void loop() {
     const uint32_t inactiveFor = now - lastActivity;
     if (deviceSettings.shouldPowerOff(inactiveFor)) {
         lastActivity = now;
-        M5.Power.powerOff();
+        powerOff();
     }
     const uint8_t brightness = deviceSettings.screenBrightness(inactiveFor);
     static uint32_t lastBatteryPoll = 0;
@@ -827,7 +870,8 @@ void loop() {
         }
     }
 
-    const bool idle = brightness == 0 && !buttonActivity && audioState == AudioState::Idle && !transferring;
+    const bool quiet = !buttonActivity && audioState == AudioState::Idle && !transferring;
+    const bool idle = brightness == 0 && quiet;
     const bool test = standbyTest;
     standbyTest = false;
     if (idle && M5.getBoard() == m5::board_t::board_M5StickS3 &&
@@ -839,7 +883,7 @@ void loop() {
             enterStandby(updateLock, test ? 8000000ULL : deviceSettings.shutdownDelayUs(inactiveFor), test);
         }
     }
-    const uint32_t targetCpuMHz = idle ? 80 : 160;
+    const uint32_t targetCpuMHz = quiet ? 80 : 160;
     if (getCpuFrequencyMhz() != targetCpuMHz) setCpuFrequencyMhz(targetCpuMHz);
 
     static uint32_t panelWokeAt = 0;
@@ -863,8 +907,20 @@ void loop() {
         ? (now - motionStart) % charm::motionPeriod : charm::motionDuration;
     static unsigned lastStep = 0;
     const unsigned step = motionTime < charm::motionDuration ? motionTime / 100 : 0;
+    static bool lastLink = false;
+    static int lastBattery = -1;
+    static bool lastQuiet = false;
+    const bool connected = linked.load();
+    const bool changed = lastLink != connected || lastBattery != batteryPercent || lastQuiet != quiet;
+    const bool recent = now - audioStateSince < sentDisplayMs + 250 ||
+        (hasTapped && now - tappedAt < 1500);
+    const uint32_t refreshMs = quiet && !recent ? 1000 : 250;
     if (brightness && now - panelWokeAt >= panelWakeMs &&
-        (brightnessChanged || settingsChanged || lastFrame < panelWokeAt || step != lastStep || now - lastFrame >= 250)) {
+        (brightnessChanged || settingsChanged || lastFrame < panelWokeAt || step != lastStep ||
+         changed || now - lastFrame >= refreshMs)) {
+        lastLink = connected;
+        lastBattery = batteryPercent;
+        lastQuiet = quiet;
         lastStep = step;
         lastFrame = now;
         drawFace(now, motionTime);

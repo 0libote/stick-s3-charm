@@ -173,3 +173,23 @@ func testOfflineAudio() throws {
     precondition(unwritable.entries.isEmpty)
 }
 try testOfflineAudio()
+
+let batteryPacket = Data([1, 0, 90, 88, 16, 0, 0, 0, 29, 1, 0, 0, 160, 15, 140, 15, 4, 16, 99, 98])
+let session = BatteryDiagnostics(batteryPacket)!
+precondition(!session.active && session.start == 90 && session.end == 88)
+precondition(session.awake == 16 && session.asleep == 285 && session.hourlyDrop == nil)
+precondition(session.startMV == 4000 && session.endMV == 3980 && session.currentMV == 4100)
+precondition(session.raw == 99 && session.level == 98)
+var longSession = batteryPacket
+longSession[1] = 1
+longSession[8] = 0
+longSession[9] = 14
+precondition(BatteryDiagnostics(longSession)?.hourlyDrop == 2)
+let noSession = Data([1, 0, 255, 255] + Array(repeating: UInt8(0), count: 14) + [255, 255])
+precondition(BatteryDiagnostics(noSession)?.start == nil && BatteryDiagnostics(noSession) != nil)
+precondition(BatteryDiagnostics(batteryPacket.dropLast()) == nil)
+for (index, value) in [(0, 2), (1, 2), (2, 255), (3, 101), (19, 200)] {
+    var invalid = batteryPacket
+    invalid[index] = UInt8(value)
+    precondition(BatteryDiagnostics(invalid) == nil)
+}

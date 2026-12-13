@@ -25,7 +25,15 @@ When a signed firmware release is available and the Stick supports Bluetooth upd
 
 The battery reading is a filtered voltage estimate. The Stick samples between recordings, ignores brief voltage swings, and avoids reporting a rise when it detects battery-only power. When the screen times out, the LCD sleeps and the CPU drops to 80 MHz with Bluetooth connected.
 
+## Battery diagnostics
+
+Open **Settings → Diagnostics → Battery diagnostics** with firmware 1.8.2 or later. The app reads the Stick when it connects and refreshes every five seconds while this screen is open in the foreground. The last received report stays visible during sleep until you disconnect manually or close the app. Wake the Stick to include the latest sleep interval.
+
+Unplug the Stick to start a session. The report shows the first and last battery readings, voltage, awake time and deep sleep. Reconnecting USB ends the session on the next idle sample. After 30 minutes, the app estimates the average percentage points lost per hour if the level has stayed flat or fallen. This is a voltage-based estimate. For a longer test, temporarily set **Auto power off** to **Never** and restore your preferred setting afterwards.
+
 ## Battery standby
+
+From firmware 1.8.1, the Stick filters brief voltage changes and allows the displayed percentage to recover gradually on battery. The estimate survives deep sleep. While idle, the CPU runs at 80 MHz even with the screen lit, and static screens refresh once a second between animations. The unused external 5 V output stays off. [Read battery diagnostics over USB](development.md#battery-standby).
 
 The Stick enters deep sleep on battery when the idle screen turns off. With pending clips, it waits for at least one idle minute to allow sync. The animated face refreshes less often while dimmed. Bluetooth disconnects and the green LED and external 5 V output turn off. Tap the blue button to wake and reconnect, or hold to record with offline recording enabled. Offline clips already saved in flash survive sleep. If you return to Bluetooth range while the Stick is asleep, wake it to start sync.
 

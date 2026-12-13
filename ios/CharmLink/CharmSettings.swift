@@ -181,6 +181,11 @@ struct CharmSettingsView: View {
                     Link("Installation instructions", destination: URL(string: "https://github.com/0libote/stick-s3-charm#readme")!)
                 }
                 Section("Diagnostics") {
+                    NavigationLink {
+                        BatteryDiagnosticsView(charm: charm)
+                    } label: {
+                        Label("Battery diagnostics", systemImage: "battery.75percent")
+                    }
                     if let info = charm.deviceInfo {
                         LabeledContent("Recordings since boot", value: String(info.recordings))
                         LabeledContent("Audio errors since boot", value: String(info.audioErrors))
@@ -500,5 +505,89 @@ private struct StickDisplayPreview: View {
     private func color(_ value: UInt16) -> Color {
         Color(red: Double(value >> 11) / 31, green: Double((value >> 5) & 63) / 63,
               blue: Double(value & 31) / 31)
+    }
+}
+
+private struct BatteryDiagnosticsView: View {
+    @ObservedObject var charm: CharmConnection
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        List {
+            if let info = charm.deviceInfo, info.version < BatteryDiagnostics.minimumFirmware {
+                if let percent = info.batteryPercent {
+                    LabeledContent("Battery level", value: "\(percent)%")
+                }
+                Text("Update the Stick to firmware \(BatteryDiagnostics.minimumFirmware.description) or later for voltage and battery sessions.")
+            } else {
+                if !charm.connected {
+                    Label("Stick disconnected. Wake it to refresh the readings.", systemImage: "antenna.radiowaves.left.and.right.slash")
+                } else if charm.batteryReadFailed {
+                    Text("Couldn’t read the battery report. Reconnect the Stick to try again.")
+                } else if charm.batteryReport == nil {
+                    ProgressView("Waiting for a battery reading…")
+                }
+                if let report = charm.batteryReport {
+                    readings(report)
+                }
+            }
+        }
+        .navigationTitle("Battery diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: charm.connected && phase == .active) {
+            guard charm.connected, phase == .active else { return }
+            while !Task.isCancelled {
+                charm.refreshBattery()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+
+    private func duration(_ seconds: Int) -> String {
+        Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+    }
+
+    @ViewBuilder private func readings(_ report: BatteryDiagnostics) -> some View {
+        Section {
+            if let level = report.level {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(level)%").font(.largeTitle.bold()).monospacedDigit()
+                    ProgressView(value: Double(level), total: 100)
+                        .tint(level <= 20 ? .orange : .green)
+                        .accessibilityLabel("Battery level")
+                }
+                .padding(.vertical, 6)
+            }
+            if report.currentMV > 0 { LabeledContent("Voltage", value: "\(report.currentMV) mV") }
+            if let raw = report.raw { LabeledContent("Raw estimate", value: "\(raw)%") }
+            LabeledContent("Received") {
+                Text(report.received, format: .dateTime.day().month().hour().minute().second())
+            }
+        } header: {
+            Text("Last reading")
+        } footer: {
+            Text("The displayed level smooths out short voltage changes. Readings pause during recording, transfers and sleep.")
+        }
+
+        if let start = report.start, let end = report.end {
+            Section {
+                LabeledContent("Battery level", value: "\(start)% → \(end)%")
+                LabeledContent("Voltage", value: "\(report.startMV) → \(report.endMV) mV")
+                LabeledContent("Time on battery", value: duration(report.duration))
+                LabeledContent("Awake", value: duration(report.awake))
+                LabeledContent("Deep sleep", value: duration(report.asleep))
+                if let drop = report.hourlyDrop {
+                    LabeledContent("Estimated drain", value: "\(drop.formatted(.number.precision(.fractionLength(1)))) pts/hr")
+                }
+            } header: {
+                Text(report.active && charm.connected ? "Current battery session" : "Last battery session")
+            } footer: {
+                Text("Estimated drain uses the percentage points lost per hour, including sleep. It appears after 30 minutes if the level hasn’t risen.")
+            }
+        } else {
+            Section("Battery session") {
+                Text("Unplug the Stick and use it on battery for a few seconds. Wake it to see time awake, deep sleep and the change in charge.")
+            }
+        }
     }
 }

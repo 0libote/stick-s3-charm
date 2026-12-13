@@ -29,6 +29,16 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
     private var firmwarePhase: FirmwarePhase?
     private let displayInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A09")
+    private let batteryID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A07")
+    private var batteryControl: CBCharacteristic?
+    @Published private(set) var batteryReport: BatteryDiagnostics?
+    @Published private(set) var batteryReadFailed = false
+
+    func refreshBattery() {
+        guard connected, !updatingFirmware, transfer == nil, let batteryControl else { return }
+        peripheral?.readValue(for: batteryControl)
+    }
+
     private var settingsControl: CBCharacteristic?
     private var expectedSettings: StickSettings?
     private var settingsTimeout: DispatchWorkItem?
@@ -129,6 +139,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     func disconnect() {
+        batteryReport = nil
         wantsConnection = false
         if #available(iOS 18.0, *) {
             (accessorySetup as? CharmAccessorySetup)?.cancelChoice()
@@ -247,6 +258,8 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         expectedSettings = nil
         settingsStatus = nil
         deviceInfo = nil
+        batteryControl = nil
+        batteryReadFailed = false
         settingsControl = nil
         clipData = nil
         requestingWideband = false
@@ -455,11 +468,19 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
               [tapID, clipInfoID, clipDataID].allSatisfy({ id in
                   characteristics.contains { $0.uuid == id && $0.isNotifying }
               }) else { return }
+        if rememberedID != peripheral.identifier { batteryReport = nil }
+        if let info = deviceInfo, info.version >= BatteryDiagnostics.minimumFirmware {
+            batteryControl = characteristics.first { $0.uuid == batteryID && $0.properties.contains(.read) }
+            batteryReadFailed = batteryControl == nil
+        } else {
+            batteryReport = nil
+        }
         rememberedID = peripheral.identifier
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.rememberedKey)
         discovering = false
         connecting = false
         connected = true
+        refreshBattery()
         diagnostics.record(.connected)
         status = "Charm connected"
         syncAvatarIfNeeded()
@@ -467,6 +488,16 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard self.peripheral == peripheral else { return }
+        if characteristic.uuid == batteryID {
+            guard characteristic == batteryControl else { return }
+            guard error == nil, let data = characteristic.value, let report = BatteryDiagnostics(data) else {
+                batteryReadFailed = true
+                return
+            }
+            batteryReadFailed = false
+            batteryReport = report
+            return
+        }
         if characteristic.uuid == OfflineSync.uuid {
             offline.received(characteristic, error: error)
             return

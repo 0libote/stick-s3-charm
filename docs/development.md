@@ -52,6 +52,10 @@ For a hardware check, unplug USB, set a 15-second screen timeout and disable aut
 
 ### USB diagnostics
 
+On firmware 1.8.1 or later, send uppercase `B` over USB at 115200 baud after reconnecting. Allow one idle polling interval (five seconds) for the Stick to detect USB. The reply describes the latest battery session. `active` is 1 until external power is detected. `awake_s` and `asleep_s` count awake and deep-sleep seconds separately. `start_mv`, `end_mv`, `start_pct` and `end_pct` are the first and last battery-only voltage readings and filtered percentages. A starting percentage of -1 means no session is available. Sampling pauses during recording and transfers, so short intervals may be missed. USB sleep tests are excluded.
+
+The session survives deep sleep. Automatic shutdown saves one snapshot to flash, readable on the next USB boot. Starting another battery session replaces the in-memory readings. Manual power loss can discard an unsaved session. To estimate percentage points lost per hour, multiply the percentage drop by 3600 and divide by the sum of awake and asleep seconds. Use long runs under similar loads. These readings cannot establish battery capacity or current draw.
+
 The USB serial interface also answers a single uppercase `I` at 115200 baud with firmware version, settings, battery level, link state, and the last backlight and LED output applied by the firmware. It also reports the raw battery estimate, CPU clock, and ESP32 die temperature. The sensor measures the chip itself. `led_output=-1` means the power controller has not confirmed a write, and `0` and `1` report the requested output it accepted. The reply contains no audio or transcript. The reply includes battery-only status, standby eligibility from settings, the deep-sleep count, wake cause and battery millivolts. Sending uppercase `S` over USB while idle with the screen off runs an eight-second deep-sleep test. The serial port disappears and returns after the timer wakes the Stick. Reopen the port and send `I` to check the incremented sleep count and timer wake cause (`wake=4`).
 
 ## Publishing Bluetooth firmware updates
