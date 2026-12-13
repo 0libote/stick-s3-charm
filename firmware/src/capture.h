@@ -37,20 +37,13 @@ public:
     bool available() const { return samples != nullptr; }
     size_t size() const { return used; }
     bool full() const { return used == limit; }
-    void append(const int16_t *frame, size_t count, bool wideband) {
-        const size_t length = wideband ? count : count * 2;
-        if (!samples || length > limit - used) {
+    void append(const int16_t *frame, size_t count) {
+        if (!samples || count > limit - used) {
             samples = nullptr;
             return;
         }
-        if (wideband) {
-            std::memcpy(samples + used, frame, length * sizeof(*samples));
-        } else {
-            // Legacy live capture is 8 kHz. Offline playback expects 16 kHz.
-            for (size_t i = 0; i < count; ++i)
-                samples[used + 2 * i] = samples[used + 2 * i + 1] = frame[i];
-        }
-        used += length;
+        std::memcpy(samples + used, frame, count * sizeof(*samples));
+        used += count;
     }
 private:
     int16_t *samples = nullptr;

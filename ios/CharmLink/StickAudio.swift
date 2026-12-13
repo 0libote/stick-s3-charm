@@ -1,39 +1,19 @@
 import CryptoKit
 import Foundation
 
-enum StickAudioFormat: UInt32 {
-    case muLaw = 8_000
-    case imaAdpcm = 16_000
-
-    var samplesPerByte: Int { self == .imaAdpcm ? 2 : 1 }
-}
-
 struct StickAudioDecoder {
-    let format: StickAudioFormat
+    static let sampleRate: UInt32 = 16_000
     private var predictor = 0
     private var index = 0
 
-    init(format: StickAudioFormat) {
-        self.format = format
-    }
-
     mutating func decode(_ bytes: Data) -> [Int16] {
-        switch format {
-        case .muLaw:
-            return bytes.map { byte in
-                let code = Int(~byte)
-                let magnitude = (((code & 15) << 3) + 132) << ((code >> 4) & 7)
-                return Int16(code & 128 == 0 ? magnitude - 132 : 132 - magnitude)
-            }
-        case .imaAdpcm:
-            var samples: [Int16] = []
-            samples.reserveCapacity(bytes.count * format.samplesPerByte)
-            for byte in bytes {
-                samples.append(decodeNibble(Int(byte & 15)))
-                samples.append(decodeNibble(Int(byte >> 4)))
-            }
-            return samples
+        var samples: [Int16] = []
+        samples.reserveCapacity(bytes.count * 2)
+        for byte in bytes {
+            samples.append(decodeNibble(Int(byte & 15)))
+            samples.append(decodeNibble(Int(byte >> 4)))
         }
+        return samples
     }
 
     private mutating func decodeNibble(_ code: Int) -> Int16 {
@@ -62,21 +42,14 @@ struct StickAudioDecoder {
 final class VoiceTransfer {
     let generation: UInt32
     var length: Int
-    let live: Bool
-    let format: StickAudioFormat
     var complete: Bool
     var offset = 0
     var pendingBytes = 0
-    var audio = Data()
-    var displayedPercentage = 0
 
-    init(generation: UInt32, length: Int, live: Bool, complete: Bool, format: StickAudioFormat) {
+    init(generation: UInt32, length: Int, complete: Bool) {
         self.generation = generation
         self.length = length
-        self.live = live
-        self.format = format
         self.complete = complete
-        if !live { audio.reserveCapacity(length) }
     }
 
     static let chunkBytes = 480
@@ -155,7 +128,7 @@ struct OfflineClip {
 
     func decoded() -> Data? {
         guard audio.count == length, Data(SHA256.hash(data: audio)) == digest else { return nil }
-        var decoder = StickAudioDecoder(format: .imaAdpcm)
+        var decoder = StickAudioDecoder()
         return decoder.decode(audio).withUnsafeBytes { Data($0) }
     }
 }

@@ -21,12 +21,10 @@
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
-constexpr char compatibilitySettingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A02";
 constexpr char tapId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A03";
 constexpr char clipInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A04";
 constexpr char clipDataId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A05";
 constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
-constexpr char deviceInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A07";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
@@ -34,9 +32,6 @@ constexpr uint8_t firmwareVersion[] = {1, 8, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
-// Bits 6 and 7 of the talk-mode byte carry pending-write flags only.
-constexpr uint32_t preserveDisplay = 1U << 6;
-constexpr uint32_t preservePowerOff = 1U << 7;
 std::atomic<uint32_t> pendingSettings{noSettings};
 bool latchedRecording = false;
 bool recordingStopped = false;
@@ -64,8 +59,6 @@ Preferences preferences;
 charm::Avatar avatar = charm::defaultAvatar;
 charm::Avatar pendingAvatar{};
 std::mutex avatarMutex;
-BLECharacteristic *compatibilitySettings;
-BLECharacteristic *deviceInfoCharacteristic;
 BLECharacteristic *displayInfoCharacteristic;
 constexpr size_t bleChunkBytes = 480;
 
@@ -92,14 +85,9 @@ int appliedLedState = -1;
 int appliedBrightness = -1;
 
 constexpr uint32_t holdToRecordMs = 300;
-// Both formats use 160 bytes per 20 ms of audio.
-constexpr uint32_t legacySampleRate = 8000;
-constexpr uint32_t widebandSampleRate = 16000;
-constexpr size_t chunkSamples = widebandSampleRate / 50;
-constexpr size_t encodedChunkBytes = legacySampleRate / 50;
-constexpr uint32_t requestWideband = widebandSampleRate; // Reserved generation 0.
-std::atomic<bool> widebandRequested{false};
-bool widebandRecording = false;
+constexpr uint32_t sampleRate = 16000;
+constexpr size_t chunkSamples = sampleRate / 50;
+constexpr size_t encodedChunkBytes = chunkSamples / 2;
 charm::ImaAdpcm encoder;
 constexpr size_t ringBytes = bleChunkBytes * 200;
 enum class AudioState { Idle, Recording, Error };
@@ -107,16 +95,9 @@ AudioState audioState = AudioState::Idle;
 int16_t micChunks[2][chunkSamples];
 unsigned micHead = 0;
 unsigned micPending = 0;
-constexpr uint32_t usbSampleRate = 18000;
-constexpr size_t usbChunkSamples = usbSampleRate / 50;
-constexpr size_t usbMaxSamples = usbSampleRate * 5;
 int16_t *localClip = nullptr;
 size_t localClipSamples = 0;
 bool localRecording = false;
-bool clipReadyForUsb = false;
-bool sendingClip = false;
-size_t usbBytesSent = 0;
-uint32_t lastUsbWrite = 0;
 bool holdingForAudio = false;
 uint32_t pressedAt = 0;
 uint32_t audioStateSince = 0;
@@ -146,7 +127,7 @@ class FirmwareUpdateCallbacks : public BLECharacteristicCallbacks {
         const auto bytes = characteristic->getValue();
         std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
         if (!linked) return;
-        bool idle = audioState == AudioState::Idle && !sendingClip && !localRecording &&
+        bool idle = audioState == AudioState::Idle &&
             !holdingForAudio && !M5.BtnA.isPressed() && !M5.BtnB.isPressed();
         {
             std::lock_guard<std::mutex> clipLock(clipMutex);
@@ -163,7 +144,6 @@ class ConnectionCallbacks : public BLEServerCallbacks {
 
     void onDisconnect(BLEServer *) override {
         ++disconnects;
-        widebandRequested = false;
         linked = false;
         {
             std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
@@ -175,17 +155,8 @@ class ConnectionCallbacks : public BLEServerCallbacks {
 };
 
 class SettingsCallbacks : public BLECharacteristicCallbacks {
-    void onRead(BLECharacteristic *characteristic) override {
-        if (characteristic == compatibilitySettings) {
-            characteristic->setValue(deviceInfoCharacteristic->getValue());
-        }
-    }
-
     void onWrite(BLECharacteristic *characteristic) override {
         const auto bytes = characteristic->getValue();
-        if (characteristic == compatibilitySettings) {
-            characteristic->setValue(deviceInfoCharacteristic->getValue());
-        }
         if (bytes.size() == pendingAvatar.size()) {
             charm::Avatar candidate{};
             memcpy(candidate.data(), bytes.data(), candidate.size());
@@ -195,18 +166,13 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
             }
             return;
         }
-        if (bytes.size() == 2 && static_cast<uint8_t>(bytes[0]) <= Both &&
-            static_cast<uint8_t>(bytes[1]) <= 1) {
-            pendingSettings = charm::DeviceSettings::fromLegacy(bytes[0], bytes[1] != 0).encode() | preservePowerOff | preserveDisplay;
-        } else if (bytes.size() >= 4 && bytes.size() <= 6) {
-            const uint8_t display = bytes.size() == 6 ? uint8_t(bytes[5]) : 0;
-            if (display & ~15) return;
-            const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]),
-                uint8_t(bytes[3]), bytes.size() >= 5 ? uint8_t(bytes[4]) : uint8_t(0),
-                charm::DisplayLayout(display & 3), (display & 4) != 0, (display & 8) != 0};
-            if (settings.valid()) pendingSettings = settings.encode() | (bytes.size() == 4 ? preservePowerOff : 0)
-                | (bytes.size() < 6 ? preserveDisplay : 0);
-        }
+        if (bytes.size() != 6) return;
+        const uint8_t display = bytes[5];
+        if (display & ~15) return;
+        const charm::DeviceSettings settings{uint8_t(bytes[0]), uint8_t(bytes[1]), uint8_t(bytes[2]),
+            uint8_t(bytes[3]), uint8_t(bytes[4]), charm::DisplayLayout(display & 3),
+            (display & 4) != 0, (display & 8) != 0};
+        if (settings.valid()) pendingSettings = settings.encode();
     }
 };
 
@@ -231,15 +197,9 @@ void publishDeviceInfo() {
     info[19] = static_cast<uint8_t>(fingerprint >> 8);
     memcpy(info + 5, &recordings, sizeof(recordings));
     memcpy(info + 9, &audioErrors, sizeof(audioErrors));
-    deviceInfoCharacteristic->setValue(info, sizeof(info));
-    compatibilitySettings->setValue(info, sizeof(info));
     info[3] |= deviceSettings.displayOptions() << 2;
     displayInfoCharacteristic->setValue(info, sizeof(info));
-    if (linked) {
-        displayInfoCharacteristic->notify();
-        deviceInfoCharacteristic->notify();
-        compatibilitySettings->notify();
-    }
+    if (linked) displayInfoCharacteristic->notify();
 }
 
 class ClipCallbacks : public BLECharacteristicCallbacks {
@@ -250,7 +210,6 @@ class ClipCallbacks : public BLECharacteristicCallbacks {
         if (bytes.size() != 2 * sizeof(uint32_t)) return;
         memcpy(&requestedGeneration, bytes.data(), sizeof(uint32_t));
         memcpy(&requestedOffset, bytes.data() + sizeof(uint32_t), sizeof(uint32_t));
-        if (requestedGeneration == 0 && requestedOffset == requestWideband) widebandRequested = true;
     }
 
     void onRead(BLECharacteristic *characteristic) override {
@@ -280,11 +239,8 @@ void tapButton(uint32_t now) {
     tapCharacteristic->notify();
 }
 
-void updateUsb(uint32_t now) {
-    constexpr size_t usbChunkBytes = 512;
-    constexpr uint32_t usbTimeoutMs = 1000;
-
-    if (!sendingClip && Serial.available()) {
+void updateUsb() {
+    if (Serial.available()) {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
@@ -294,48 +250,15 @@ void updateUsb(uint32_t now) {
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
                 rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout,
                 static_cast<unsigned>(charm::avatarChecksum(avatar)),
-                static_cast<unsigned>(widebandRecording ? widebandSampleRate : legacySampleRate),
+                static_cast<unsigned>(sampleRate),
                 static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors),
                 unsigned(batteryOnly), unsigned(!deviceSettings.keepConnected && deviceSettings.timeout),
                 unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()),
                 unsigned(sleptSeconds), sleepVoltage, wakeVoltage);
         } else if (command == 'S') {
             standbyTest = true;
-        } else if (command == 'C') {
-            if (!clipReadyForUsb) {
-                Serial.println("CHARM WAIT");
-            } else {
-                Serial.printf("CHARM PCM %u\n", static_cast<unsigned>(localClipSamples));
-                usbBytesSent = 0;
-                lastUsbWrite = now;
-                sendingClip = true;
-            }
         }
     }
-    if (!sendingClip) return;
-
-    const size_t clipBytes = localClipSamples * sizeof(*localClip);
-    const size_t bytesToWrite = min(usbChunkBytes, clipBytes - usbBytesSent);
-    if (Serial.availableForWrite() >= static_cast<int>(bytesToWrite)) {
-        const auto *bytes = reinterpret_cast<const uint8_t *>(localClip);
-        const size_t written = Serial.write(bytes + usbBytesSent, bytesToWrite);
-        usbBytesSent += written;
-        if (written) lastUsbWrite = now;
-    }
-    if (usbBytesSent == clipBytes) {
-        clipReadyForUsb = false;
-        sendingClip = false;
-    } else if (now - lastUsbWrite >= usbTimeoutMs) {
-        sendingClip = false;
-    }
-}
-
-uint8_t encodeSample(int16_t sample) {
-    int magnitude = min(32635, abs(static_cast<int>(sample))) + 132;
-    unsigned exponent = 0;
-    for (int remaining = magnitude >> 8; remaining > 1; remaining >>= 1) ++exponent;
-    return static_cast<uint8_t>(~((sample < 0 ? 128 : 0) | (exponent << 4) |
-                                  ((magnitude >> (exponent + 3)) & 15)));
 }
 
 void announceAudio() {
@@ -345,9 +268,9 @@ void announceAudio() {
         info[0] = clipGeneration;
         info[1] = streamState == 0 ? publishedClipBytes / bleChunkBytes * bleChunkBytes : publishedClipBytes;
         info[2] = streamState;
-        info[3] = widebandRecording ? widebandSampleRate : 0;
+        info[3] = sampleRate;
     }
-    clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), info[3] ? sizeof(info) : 3 * sizeof(uint32_t));
+    clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), sizeof(info));
     if (linked) clipInfoCharacteristic->notify();
 }
 
@@ -360,7 +283,7 @@ void updateAudio(uint32_t now) {
     if (wakeHold || M5.BtnA.wasPressed()) {
         pressedAt = now;
         std::lock_guard<std::mutex> lock(clipMutex);
-        buttonAvailable = audioState == AudioState::Idle && !sendingClip &&
+        buttonAvailable = audioState == AudioState::Idle &&
             !(streamState == 1 && bleBytesServed < publishedClipBytes && now - clipActivityAt < transferIdleMs);
         holdingForAudio = !buttonAvailable;
     }
@@ -368,24 +291,22 @@ void updateAudio(uint32_t now) {
     const bool holdStart = deviceSettings.talkMode != Toggle && M5.BtnA.isPressed() && now - pressedAt >= holdToRecordMs;
     const bool toggleStart = deviceSettings.talkMode != PushToTalk && released;
     if (audioState == AudioState::Idle && buttonAvailable && !holdingForAudio && (wakeHold || holdStart || toggleStart)) {
+        holdingForAudio = true;
+        streamConnection = disconnects.load();
+        const bool disconnected = !linked;
+        if (disconnected && !offline.enabled) return;
         latchedRecording = toggleStart;
         recordingStopped = false;
-        holdingForAudio = true;
         audioStateSince = now;
-        streamConnection = disconnects.load();
-        localRecording = !linked;
         savedAt = 0;
-        clipReadyForUsb = false;
         localClipSamples = 0;
-        const bool saveOffline = localRecording && offline.enabled;
-        if ((saveOffline && (!offline.healthy || offline.full())) || (localRecording && !localClip) || !M5.Mic.begin()) {
-            localRecording = false;
+        if ((disconnected && (!offline.healthy || offline.full() || !localClip)) || !M5.Mic.begin()) {
             audioState = AudioState::Error;
             ++audioErrors;
             publishDeviceInfo();
             return;
         }
-        offline.recording = saveOffline;
+        localRecording = offline.recording = disconnected;
         if (!localRecording) {
             std::lock_guard<std::mutex> lock(clipMutex);
             if (++clipGeneration == 0) ++clipGeneration;
@@ -396,7 +317,6 @@ void updateAudio(uint32_t now) {
             streamState = 0;
             recovery.begin(offline.enabled && offline.healthy && !offline.full() ? localClip : nullptr,
                            charm::OfflineQueue::maxBytes * 2);
-            widebandRecording = widebandRequested;
             encoder = {};
         }
         audioState = AudioState::Recording;
@@ -413,13 +333,10 @@ void updateAudio(uint32_t now) {
     if (audioState != AudioState::Recording) return;
 
     if (localRecording) {
-        const size_t limit = offline.recording ? charm::OfflineQueue::maxBytes * 2 : usbMaxSamples;
-        const auto rate = offline.recording ? widebandSampleRate : usbSampleRate;
-        const auto samples = offline.recording ? chunkSamples : usbChunkSamples;
-        if (keepRecording && localClipSamples < limit) {
+        if (keepRecording && localClipSamples < charm::OfflineQueue::maxBytes * 2) {
             if (M5.Mic.isRecording() >= 2) return;
-            if (M5.Mic.record(localClip + localClipSamples, samples, rate)) {
-                localClipSamples += samples;
+            if (M5.Mic.record(localClip + localClipSamples, chunkSamples, sampleRate)) {
+                localClipSamples += chunkSamples;
                 return;
             }
             localClipSamples = 0;
@@ -428,9 +345,8 @@ void updateAudio(uint32_t now) {
         }
         M5.Mic.end();
         latchedRecording = false;
-        clipReadyForUsb = !offline.recording && localClipSamples > 0;
-        const bool saved = clipReadyForUsb || (offline.recording && localClipSamples && offline.save(localClip, localClipSamples));
-        if (saved && offline.recording) savedAt = millis();
+        const bool saved = localClipSamples && offline.save(localClip, localClipSamples);
+        if (saved) savedAt = millis();
         offline.recording = false;
         localRecording = false;
         if (!saved) ++audioErrors;
@@ -454,7 +370,7 @@ void updateAudio(uint32_t now) {
         micHead = (micHead + 1) % 2;
         --micPending;
         if (!offline.recording || !recovery.full()) {
-            recovery.append(samples, widebandRecording ? chunkSamples : encodedChunkBytes, widebandRecording);
+            recovery.append(samples, chunkSamples);
         }
         if (offline.recording) {
             localClipSamples = recovery.size();
@@ -466,15 +382,9 @@ void updateAudio(uint32_t now) {
             interrupted = true;
         } else {
             for (size_t i = 0; i < encodedChunkBytes; ++i) {
-                uint8_t encoded;
-                if (widebandRecording) {
-                    const auto low = encoder.encode(samples[2 * i]);
-                    const auto high = encoder.encode(samples[2 * i + 1]);
-                    encoded = low | (high << 4);
-                } else {
-                    encoded = encodeSample(samples[i]);
-                }
-                audioRing[publishedClipBytes % ringBytes] = encoded;
+                const auto low = encoder.encode(samples[2 * i]);
+                const auto high = encoder.encode(samples[2 * i + 1]);
+                audioRing[publishedClipBytes % ringBytes] = low | (high << 4);
                 ++publishedClipBytes;
             }
         }
@@ -482,8 +392,7 @@ void updateAudio(uint32_t now) {
 
     if (!interrupted && keepRecording && !(offline.recording && recovery.full())) {
         while (micPending < 2) {
-            if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], widebandRecording ? chunkSamples : encodedChunkBytes,
-                               widebandRecording ? widebandSampleRate : legacySampleRate)) {
+            if (!M5.Mic.record(micChunks[(micHead + micPending) % 2], chunkSamples, sampleRate)) {
                 interrupted = true;
                 break;
             }
@@ -567,7 +476,7 @@ void drawFace(uint32_t now, unsigned motionTime) {
             active = true;
             accent = red;
             if (offline.recording) {
-                snprintf(transferText, sizeof(transferText), "Local %us", static_cast<unsigned>(30 - localClipSamples / widebandSampleRate));
+                snprintf(transferText, sizeof(transferText), "Local %us", static_cast<unsigned>(30 - localClipSamples / sampleRate));
                 label = transferText;
                 hint = latchedRecording ? "TAP TO SAVE" : "RELEASE TO SAVE";
                 break;
@@ -594,7 +503,12 @@ void drawFace(uint32_t now, unsigned motionTime) {
                 hint = "ON STICK";
                 break;
             }
-            if (offline.enabled && !phoneLinked) {
+            if (!phoneLinked && !offline.enabled) {
+                label = "No phone";
+                hint = classic ? "CONNECT FOR VOICE" : "OPEN CHARM LINK";
+                break;
+            }
+            if (!phoneLinked) {
                 snprintf(transferText, sizeof(transferText), "Saved %u/5", offline.count());
                 label = !offline.healthy ? "Save error" : offline.full() ? "Queue full" : offline.count() ? transferText : "Offline";
                 if (!offline.healthy || offline.full()) hint = "OPEN CHARM LINK";
@@ -608,7 +522,7 @@ void drawFace(uint32_t now, unsigned motionTime) {
                 accent = mint;
                 label = classic ? "Sent 100%" : "Sent";
                 hint = "TO PHONE";
-            } else if (phoneLinked && bleBytesServed < publishedClipBytes && elapsed < transferIdleMs) {
+            } else if (bleBytesServed < publishedClipBytes && elapsed < transferIdleMs) {
                 const auto percentage = static_cast<unsigned>(100 * bleBytesServed / publishedClipBytes);
                 snprintf(transferText, sizeof(transferText), "Sending %u%%", percentage);
                 active = true;
@@ -616,11 +530,6 @@ void drawFace(uint32_t now, unsigned motionTime) {
                 progress = static_cast<int>(percentage);
                 label = classic ? transferText : "Sending";
                 hint = "TO PHONE";
-            } else if (!phoneLinked && elapsed < sentDisplayMs) {
-                active = true;
-                accent = amber;
-                label = "No phone";
-                hint = classic ? "CONNECT FOR VOICE" : "OPEN CHARM LINK";
             }
             break;
         }
@@ -751,13 +660,12 @@ void setup() {
     auto *server = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
     auto *service = server->createService(BLEUUID(serviceId), 38);
-    compatibilitySettings = service->createCharacteristic(
-        compatibilitySettingsId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE |
-            BLECharacteristic::PROPERTY_NOTIFY);
-    // The older characteristic UUID is already cached by phones paired before settings were added.
-    compatibilitySettings->setAccessPermissions(ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENCRYPTED);
-    compatibilitySettings->setCallbacks(&settingsCallbacks);
-    compatibilitySettings->addDescriptor(new BLE2902());
+    // Keep the retired settings slots in place for phones that cache GATT handles across upgrades.
+    const auto reserveSlot = [service](const char *id) {
+        auto *slot = service->createCharacteristic(id, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+        slot->addDescriptor(new BLE2902());
+    };
+    reserveSlot("F6913070-39B1-4FA6-BDAC-160DEEDD2A02");
     tapCharacteristic = service->createCharacteristic(tapId, BLECharacteristic::PROPERTY_NOTIFY);
     tapCharacteristic->addDescriptor(new BLE2902());
     clipInfoCharacteristic = service->createCharacteristic(clipInfoId, BLECharacteristic::PROPERTY_NOTIFY);
@@ -772,9 +680,7 @@ void setup() {
     auto *settingsCharacteristic = service->createCharacteristic(settingsId, BLECharacteristic::PROPERTY_WRITE);
     settingsCharacteristic->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
     settingsCharacteristic->setCallbacks(&settingsCallbacks);
-    deviceInfoCharacteristic = service->createCharacteristic(
-        deviceInfoId, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
-    deviceInfoCharacteristic->addDescriptor(new BLE2902());
+    reserveSlot("F6913070-39B1-4FA6-BDAC-160DEEDD2A07");
     if (firmwareUpdate.available()) {
         auto *update = service->createCharacteristic(firmwareUpdateId,
             BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE);
@@ -855,7 +761,7 @@ void loop() {
         BLEDevice::startAdvertising();
     }
     pumpClipNotifications(now);
-    updateUsb(now);
+    updateUsb();
 
     const bool buttonActivity = M5.BtnA.isPressed() || M5.BtnA.wasReleased()
         || M5.BtnB.isPressed() || M5.BtnB.wasReleased();
@@ -876,23 +782,15 @@ void loop() {
         }
         const uint32_t settings = pendingSettings.exchange(noSettings);
         if (settings != noSettings) {
-            auto next = charm::DeviceSettings::decode(settings & ~(preservePowerOff | preserveDisplay));
-            if (settings & preserveDisplay) {
-                next.layout = deviceSettings.layout;
-                next.hideBattery = deviceSettings.hideBattery;
-                next.keepConnected = deviceSettings.keepConnected;
-            }
-            if (settings & preservePowerOff) next.powerOffTimeout = deviceSettings.powerOffTimeout;
-            const uint32_t encoded = next.encode();
-            if (encoded != deviceSettings.encode() && preferences.putUInt("device", encoded) == sizeof(encoded)) {
-                deviceSettings = next;
+            if (settings != deviceSettings.encode() && preferences.putUInt("device", settings) == sizeof(settings)) {
+                deviceSettings = charm::DeviceSettings::decode(settings);
                 settingsChanged = true;
             }
             publishDeviceInfo();
         }
     }
 
-    bool transferring = sendingClip || (linked && offline.activity && now - offline.activity < transferIdleMs);
+    bool transferring = linked && offline.activity && now - offline.activity < transferIdleMs;
     {
         std::lock_guard<std::mutex> lock(clipMutex);
         transferring |= linked && streamState == 1 && bleBytesServed < publishedClipBytes
@@ -932,7 +830,7 @@ void loop() {
     const bool idle = brightness == 0 && !buttonActivity && audioState == AudioState::Idle && !transferring;
     const bool test = standbyTest;
     standbyTest = false;
-    if (idle && !clipReadyForUsb && M5.getBoard() == m5::board_t::board_M5StickS3 &&
+    if (idle && M5.getBoard() == m5::board_t::board_M5StickS3 &&
         (test || deviceSettings.shouldStandby(inactiveFor, batteryOnly, offline.count() != 0))) {
         // Recheck the power source in case USB was attached between battery samples.
         m5::M5PM1_Class::pwr_src_t source;

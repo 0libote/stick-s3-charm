@@ -201,7 +201,7 @@ struct OfflineSection: View {
             .confirmationDialog("Enable offline recording?", isPresented: $confirmEnable, titleVisibility: .visible) {
                 Button("Enable on this iPhone", action: sync.enable)
             } message: {
-                Text("The Stick stores up to five 30-second clips instead of USB capture when disconnected. Firmware 1.8 or later also saves wake recordings and can recover live recordings if Bluetooth drops within 30 seconds. Audio is unencrypted in flash. Sync before changing phones. Recovered live clips stay in History without automatic Dot delivery. Other clips follow your delivery setting.")
+                Text("The Stick stores up to five 30-second clips when disconnected. It also saves wake recordings and can recover live recordings if Bluetooth drops within 30 seconds. Audio is unencrypted in flash. Sync before changing phones. Recovered live clips stay in History without automatic Dot delivery. Other clips follow your delivery setting.")
             }
             .confirmationDialog("Delete the oldest recording from the Stick?", isPresented: Binding(
                 get: { discardID != nil }, set: { if !$0 { discardID = nil } }

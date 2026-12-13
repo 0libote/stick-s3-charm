@@ -97,15 +97,9 @@ struct StickSettings: Equatable {
         set { flags = newValue ? flags | 1 : flags & ~1 }
     }
 
-    func command(includePowerOff: Bool, includeLayout: Bool = false) -> Data {
-        var data = Data([mode.rawValue, brightness, timeout.rawValue, flags])
-        if includePowerOff || includeLayout { data.append(powerOffTimeout.rawValue) }
-        if includeLayout { data.append(layout.rawValue | (hideBattery ? 4 : 0) | (keepConnected ? 8 : 0)) }
-        return data
-    }
-
-    static func legacy(mode: TalkMode, saving: Bool) -> Self {
-        Self(mode: mode, brightness: saving ? 65 : 100, timeout: saving ? .seconds30 : .never, flags: saving ? 0 : 1)
+    var command: Data {
+        let display = layout.rawValue | (hideBattery ? 4 : 0) | (keepConnected ? 8 : 0)
+        return Data([mode.rawValue, brightness, timeout.rawValue, flags, powerOffTimeout.rawValue, display])
     }
 
     func lightEnabled(_ condition: LightCondition) -> Bool { flags & condition.bit != 0 }
@@ -118,43 +112,27 @@ struct StickSettings: Equatable {
 struct CharmDeviceInfo {
     let version: Version
     let settings: StickSettings
-    let supportsCustomSettings: Bool
-    let supportsPowerOff: Bool
-    let supportsDisplayLayout: Bool
-    var supportsStandby: Bool { supportsDisplayLayout && version >= Version(components: [1, 7, 0]) }
-    var supportsWakeRecording: Bool { supportsStandby && version >= Version(components: [1, 8, 0]) }
+    static let minimumFirmware = Version(components: [1, 8, 0])
     var talkMode: TalkMode { settings.mode }
-    var powerSaving: Bool { settings.timeout != .never }
     let recordings: UInt32
     let audioErrors: UInt32
     let batteryPercent: Int?
-    let avatarChecksum: UInt16?
+    let avatarChecksum: UInt16
 
-    init?(_ data: Data, includesLayout: Bool = false) {
+    init?(_ data: Data) {
         let bytes = Array(data)
-        guard [13, 16, 17, 18, 20].contains(bytes.count),
-              let mode = TalkMode(rawValue: includesLayout ? bytes[3] & 3 : bytes[3]), bytes[4] <= 1,
-              !includesLayout || (bytes.count == 20 && bytes[3] & 0xc0 == 0),
-              let layout = StickSettings.DisplayLayout(rawValue: includesLayout ? bytes[3] >> 2 & 3 : 0) else { return nil }
-        supportsDisplayLayout = includesLayout
-        supportsCustomSettings = bytes.count >= 16
-        supportsPowerOff = bytes.count >= 18
-        if supportsCustomSettings {
-            guard bytes[13] >= 16, let timeout = StickSettings.ScreenTimeout(rawValue: bytes[14]),
-                  bytes[15] & 0xe0 == 0 else { return nil }
-            let powerOffValue = supportsPowerOff ? bytes[17] : 0
-            guard let powerOff = StickSettings.PowerOffTimeout(rawValue: powerOffValue) else { return nil }
-            settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout,
-                                     flags: bytes[15], powerOffTimeout: powerOff, layout: layout,
-                                     hideBattery: includesLayout && bytes[3] & 0x10 != 0,
-                                     keepConnected: includesLayout && bytes[3] & 0x20 != 0)
-        } else {
-            settings = .legacy(mode: mode, saving: bytes[4] == 1)
-        }
-        batteryPercent = bytes.count >= 17 && bytes[16] <= 100 ? Int(bytes[16]) : nil
-        avatarChecksum = bytes.count == 20 ? UInt16(bytes[18]) | (UInt16(bytes[19]) << 8) : nil
+        guard bytes.count == 20, bytes[3] & 0xc0 == 0, bytes[4] <= 1,
+              let mode = TalkMode(rawValue: bytes[3] & 3),
+              let layout = StickSettings.DisplayLayout(rawValue: bytes[3] >> 2 & 3),
+              bytes[13] >= 16, let timeout = StickSettings.ScreenTimeout(rawValue: bytes[14]),
+              bytes[15] & 0xe0 == 0, let powerOff = StickSettings.PowerOffTimeout(rawValue: bytes[17]) else { return nil }
         version = Version(components: bytes.prefix(3).map(Int.init))
-        if settings.keepConnected && version < Version(components: [1, 7, 0]) { return nil }
+        guard version >= Self.minimumFirmware else { return nil }
+        settings = StickSettings(mode: mode, brightness: bytes[13], timeout: timeout,
+                                 flags: bytes[15], powerOffTimeout: powerOff, layout: layout,
+                                 hideBattery: bytes[3] & 0x10 != 0, keepConnected: bytes[3] & 0x20 != 0)
+        batteryPercent = bytes[16] <= 100 ? Int(bytes[16]) : nil
+        avatarChecksum = UInt16(bytes[18]) | (UInt16(bytes[19]) << 8)
         recordings = bytes[5..<9].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
         audioErrors = bytes[9..<13].reversed().reduce(0) { ($0 << 8) | UInt32($1) }
     }

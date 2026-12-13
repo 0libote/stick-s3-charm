@@ -6,8 +6,7 @@
     "configure": "node configure.mjs",
     "test": "npm run check && node --test",
     "check": "npm run types && tsc && wrangler deploy --dry-run --outdir .wrangler/build",
-    "types": "wrangler types worker-configuration.d.ts --strict-vars=false --include-main-module=false",
-    "build:hosted": "npm run types && tsc -p ../hosted-bridge"
+    "types": "wrangler types worker-configuration.d.ts --strict-vars=false --include-main-module=false"
   },
   "license": "MIT",
   "type": "module",

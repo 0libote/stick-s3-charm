@@ -1,9 +1,0 @@
-{
-  "extends": "../self-hosted/tsconfig.json",
-  "compilerOptions": {
-    "noEmit": false,
-    "noEmitOnError": true,
-    "outDir": "dist/server"
-  },
-  "include": ["index.ts", "../self-hosted/worker-configuration.d.ts"]
-}

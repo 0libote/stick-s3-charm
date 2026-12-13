@@ -1,5 +1,5 @@
 #include <cassert>
-#include "avatar.h"
+#include "avatar_motion.h"
 
 int main() {
     charm::Avatar classic{charm::avatarCommand, 0};

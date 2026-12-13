@@ -84,30 +84,16 @@ struct CharmSettingsView: View {
                         }
                         .disabled(charm.applyingSettings)
                         Text(info.talkMode.instruction).font(.subheadline).foregroundStyle(.secondary)
-                        if info.supportsPowerOff {
-                            Picker("Auto power off", selection: setting(info, \.powerOffTimeout)) {
-                                ForEach(StickSettings.PowerOffTimeout.allCases) { Text($0.title).tag($0) }
-                            }
-                            .disabled(charm.applyingSettings)
-                            Text("Powers off after inactivity. Press the side power button to turn the Stick back on.")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                        Picker("Auto power off", selection: setting(info, \.powerOffTimeout)) {
+                            ForEach(StickSettings.PowerOffTimeout.allCases) { Text($0.title).tag($0) }
                         }
-                        if !info.supportsCustomSettings {
-                            Toggle("Power saving", isOn: Binding(
-                                get: { info.powerSaving },
-                                set: { charm.setDeviceSettings(.legacy(mode: info.talkMode, saving: $0)) }
-                            ))
-                            .disabled(charm.applyingSettings)
-                            Text("Firmware 1.2.0 adds display and status light controls.")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    } else if charm.connected {
-                        Text(charm.deviceInfoStatus ?? "Reading Stick settings…")
-                            .foregroundStyle(.secondary)
+                        .disabled(charm.applyingSettings)
+                        Text("Powers off after inactivity. Press the side power button to turn the Stick back on.")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
                     if let status = charm.settingsStatus { Text(status).foregroundStyle(.secondary) }
                 }
-                if let info = charm.deviceInfo, info.supportsCustomSettings {
+                if let info = charm.deviceInfo {
                     displaySettings(info)
                     lightSettings(info)
                 }
@@ -248,19 +234,12 @@ struct CharmSettingsView: View {
                 ForEach(StickSettings.ScreenTimeout.allCases) { Text($0.title).tag($0) }
             }
             Toggle("Animate face", isOn: setting(info, \.animates))
-            if info.supportsStandby {
-                Toggle("Keep Bluetooth awake", isOn: setting(info, \.keepConnected))
-                    .disabled(info.settings.timeout == .never)
-                Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
-                    info.settings.keepConnected ? "Bluetooth stays connected with the screen off, using more battery." :
-                    info.supportsWakeRecording ?
-                    "On battery, the Stick sleeps when the screen turns off. Pending clips get at least a minute to sync. Tap to wake, or enable offline recording and hold until Local appears to record. Auto power off still applies." :
-                    "On battery, the Stick sleeps after one idle minute or when the screen turns off, whichever is later. Tap the blue button to wake, then record once reconnected. Auto power off still applies.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                Text("The screen dims halfway to the timeout. The blue button wakes it and still works for recording.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
+            Toggle("Keep Bluetooth awake", isOn: setting(info, \.keepConnected))
+                .disabled(info.settings.timeout == .never)
+            Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
+                info.settings.keepConnected ? "Bluetooth stays connected with the screen off, using more battery." :
+                "On battery, the Stick sleeps when the screen turns off. Pending clips get at least a minute to sync. Tap to wake, or enable offline recording and hold until Local appears to record. Auto power off still applies.")
+                .font(.subheadline).foregroundStyle(.secondary)
         }
         .disabled(charm.applyingSettings)
     }
@@ -347,13 +326,13 @@ private struct StickDisplayPreview: View {
         case sending = "Sending"
         case sent = "Sent"
         case offline = "Offline"
-        case disconnected = "Transfer disconnected"
+        case disconnected = "No phone"
         case error = "Audio error"
         case tapped = "Tap sent"
 
         var id: Self { self }
         var linked: Bool { self != .offline && self != .disconnected }
-        var active: Bool { self != .ready && self != .offline }
+        var active: Bool { self != .ready && linked }
         var recording: Bool { self == .listening || self == .latched }
     }
 
@@ -365,7 +344,7 @@ private struct StickDisplayPreview: View {
     @State private var previewTalkMode: TalkMode?
 
     private var currentLayout: StickSettings.DisplayLayout {
-        layout ?? charm.deviceInfo.map { $0.supportsDisplayLayout ? $0.settings.layout : .classic } ?? .focus
+        layout ?? charm.deviceInfo?.settings.layout ?? .focus
     }
 
     private var currentAnimation: Bool { animates ?? charm.deviceInfo?.settings.animates ?? false }
@@ -399,7 +378,7 @@ private struct StickDisplayPreview: View {
                 Text("Focus shrinks the face during activity. Minimal hides it during activity. Classic keeps the original layout.")
             }
             Section {
-                if let info = charm.deviceInfo, info.supportsDisplayLayout {
+                if let info = charm.deviceInfo {
                     Button("Apply to Stick") {
                         var settings = info.settings
                         settings.layout = currentLayout
@@ -412,8 +391,7 @@ private struct StickDisplayPreview: View {
                                batteryHidden == info.settings.hideBattery))
                     if let status = charm.settingsStatus { Text(status).foregroundStyle(.secondary) }
                 } else {
-                    Text(charm.connected ? "Layout changes require Stick firmware with display layout support." :
-                            "Connect your Stick to apply display changes.")
+                    Text("Connect your Stick to apply display changes.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -439,7 +417,7 @@ private struct StickDisplayPreview: View {
         let labelY: CGFloat = classic ? 177 : compact ? 145 : 169
         let accent: Color = switch screen {
         case .listening, .latched, .error: red
-        case .sending, .disconnected: amber
+        case .sending: amber
         case .sent, .tapped: mint
         default: ice
         }
@@ -453,6 +431,7 @@ private struct StickDisplayPreview: View {
         case .listening, .latched: "Listening"
         case .sending: classic ? "Sending 64%" : "Sending"
         case .sent: classic ? "Sent 100%" : "Sent"
+        case .offline: "Offline"
         case .disconnected: "No phone"
         case .error: classic ? "Audio error" : "Mic error"
         case .tapped: classic ? "Ready" : "Tap sent"

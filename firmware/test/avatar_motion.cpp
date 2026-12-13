@@ -3,7 +3,6 @@
 
 int main() {
     using namespace charm;
-    assert(motions[0].frames[0] == defaultAvatar);
     for (const auto& motion : motions) {
         const auto& base = motion.frames[0];
         bool changed = false;

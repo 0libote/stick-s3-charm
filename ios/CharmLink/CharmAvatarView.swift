@@ -112,9 +112,6 @@ struct CharmAvatarView: View {
                 }
                 if let status = charm.avatarStatus {
                     Text(status).font(.subheadline).foregroundStyle(.secondary)
-                } else if charm.connected && charm.deviceInfo?.avatarChecksum == nil {
-                    Text("Update the Stick firmware to use avatars on the device.")
-                        .font(.subheadline).foregroundStyle(.secondary)
                 } else if !charm.connected {
                     Text("Your choice syncs when the Stick reconnects.")
                         .font(.subheadline).foregroundStyle(.secondary)

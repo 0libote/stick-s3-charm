@@ -7,12 +7,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private static let restorationID = "personal.sticks3.charmlink.central"
 
     private let service = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A01")
-    private let compatibilitySettingsID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A02")
     private let tapID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A03")
     private let clipInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A04")
     private let clipDataID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A05")
     private let settingsID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A06")
-    private let deviceInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A07")
     private let firmwareUpdateID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A08")
     @Published private(set) var firmwareUpdateAvailable = false
     @Published private(set) var firmwareUpdateStatus: String?
@@ -32,14 +30,10 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private var firmwarePhase: FirmwarePhase?
     private let displayInfoID = CBUUID(string: "F6913070-39B1-4FA6-BDAC-160DEEDD2A09")
     private var settingsControl: CBCharacteristic?
-    private var dedicatedSettingsControl: CBCharacteristic?
-    private var pendingDeviceInfo: Set<CBUUID> = []
     private var expectedSettings: StickSettings?
-    private var expectsDisplayLayout = false
     private var settingsTimeout: DispatchWorkItem?
     @Published private(set) var deviceInfo: CharmDeviceInfo?
     @Published private(set) var settingsStatus: String?
-    @Published private(set) var deviceInfoStatus: String?
     var applyingSettings: Bool { expectedSettings != nil || pendingAvatarChecksum != nil }
     private static let customAvatarKey = "CharmCustomAvatars"
     private static let selectedAvatarKey = "CharmSelectedAvatar"
@@ -58,7 +52,6 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     private let chunkBytes = VoiceTransfer.chunkBytes
     private var clipData: CBCharacteristic?
     private var requestingWideband = false
-    private var requestedWideband = false
     private var transfer: VoiceTransfer?
     private var lastStreamGeneration: UInt32?
     private var transferTimeout: DispatchWorkItem?
@@ -213,15 +206,11 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     func setDeviceSettings(_ settings: StickSettings) {
-        guard !updatingFirmware, let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
+        guard connected, !updatingFirmware, let peripheral, let settingsControl, let deviceInfo, expectedSettings == nil,
               deviceInfo.settings != settings, pendingAvatarChecksum == nil else { return }
         expectedSettings = settings
-        expectsDisplayLayout = deviceInfo.supportsDisplayLayout
         settingsStatus = "Applying on Stick…"
-        let command = deviceInfo.supportsCustomSettings ? settings.command(includePowerOff: deviceInfo.supportsPowerOff,
-                             includeLayout: deviceInfo.supportsDisplayLayout) :
-            Data([settings.mode.rawValue, settings.timeout == .never ? 0 : 1])
-        peripheral.writeValue(command, for: settingsControl, type: .withResponse)
+        peripheral.writeValue(settings.command, for: settingsControl, type: .withResponse)
         let timeout = DispatchWorkItem { [weak self] in
             self?.finishSettings("Stick hasn’t confirmed the change. Finish recording or reconnect and check again.")
             self?.syncAvatarIfNeeded()
@@ -258,13 +247,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         expectedSettings = nil
         settingsStatus = nil
         deviceInfo = nil
-        deviceInfoStatus = nil
         settingsControl = nil
-        dedicatedSettingsControl = nil
-        pendingDeviceInfo.removeAll()
         clipData = nil
         requestingWideband = false
-        requestedWideband = false
         lastStreamGeneration = nil
         discovering = false
         if transfer != nil { failTransfer("Charm disconnected during audio transfer.") }
@@ -328,8 +313,6 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             if wantsConnection && candidate.identifier == rememberedID {
                 peripheral = candidate
                 candidate.delegate = self
-                clipData = candidate.services?.first(where: { $0.uuid == service })?
-                    .characteristics?.first(where: { $0.uuid == clipDataID })
             } else if central.state == .poweredOn {
                 central.cancelPeripheralConnection(candidate)
             }
@@ -411,66 +394,67 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard self.peripheral == peripheral else { return }
-        guard error == nil,
-              let tap = service.characteristics?.first(where: { $0.uuid == tapID }) else {
+        guard error == nil else {
             failSetup(peripheral)
             return
         }
-        if !tap.isNotifying { peripheral.setNotifyValue(true, for: tap) }
-        if let info = service.characteristics?.first(where: { $0.uuid == clipInfoID }),
-           let data = service.characteristics?.first(where: { $0.uuid == clipDataID }) {
-            clipData = data
-            if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
-            if data.properties.contains(.notify), !data.isNotifying {
-                peripheral.setNotifyValue(true, for: data)
-            }
+        guard let info = service.characteristics?.first(where: { $0.uuid == displayInfoID }) else {
+            requireFirmwareUpdate()
+            return
         }
-        if let control = service.characteristics?.first(where: { $0.uuid == OfflineSync.uuid }) {
-            offline.connect(peripheral, control: control)
-        }
-        firmwareControl = service.characteristics?.first {
+        if info.isNotifying { peripheral.readValue(for: info) }
+        else { peripheral.setNotifyValue(true, for: info) }
+    }
+
+    private func requireFirmwareUpdate() {
+        disconnect()
+        status = "Charm Link requires Stick firmware \(CharmDeviceInfo.minimumFirmware) or later. Update over USB, then reconnect."
+    }
+
+    private func configureLink(_ peripheral: CBPeripheral, characteristics: [CBCharacteristic]) -> Bool {
+        guard let tap = characteristics.first(where: { $0.uuid == tapID }),
+              let info = characteristics.first(where: { $0.uuid == clipInfoID }),
+              let data = characteristics.first(where: { $0.uuid == clipDataID }),
+              let settings = characteristics.first(where: { $0.uuid == settingsID }),
+              let control = characteristics.first(where: { $0.uuid == OfflineSync.uuid }) else { return false }
+        settingsControl = settings
+        clipData = data
+        firmwareControl = characteristics.first {
             $0.uuid == firmwareUpdateID && $0.properties.contains([.read, .write])
         }
         firmwareUpdateAvailable = firmwareControl != nil
-        dedicatedSettingsControl = service.characteristics?.first(where: { $0.uuid == settingsID })
-        let infoChannels = (service.characteristics ?? []).filter {
-            $0.uuid == compatibilitySettingsID ||
-                ([deviceInfoID, displayInfoID].contains($0.uuid) && dedicatedSettingsControl != nil)
+        // Existing 1.8.0 builds need this command before they stream 16 kHz audio.
+        requestingWideband = true
+        var command = Data()
+        command.appendLittleEndian(UInt32(0))
+        command.appendLittleEndian(StickAudioDecoder.sampleRate)
+        peripheral.writeValue(command, for: data, type: .withResponse)
+        for channel in [tap, info, data] where !channel.isNotifying {
+            peripheral.setNotifyValue(true, for: channel)
         }
-        pendingDeviceInfo = Set(infoChannels.map(\.uuid))
-        deviceInfoStatus = infoChannels.isEmpty ? "Stick settings weren’t discovered." : "Reading Stick settings…"
-        for info in infoChannels {
-            if !info.isNotifying { peripheral.setNotifyValue(true, for: info) }
-            peripheral.readValue(for: info)
-        }
-        finishLinkIfReady(peripheral, characteristics: service.characteristics)
+        offline.connect(peripheral, control: control)
+        return true
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
         guard self.peripheral == peripheral else { return }
-        if [deviceInfoID, compatibilitySettingsID, displayInfoID].contains(characteristic.uuid) {
-            if error == nil, characteristic.isNotifying, deviceInfo == nil {
-                peripheral.readValue(for: characteristic)
-            }
-            return
-        }
-        if characteristic.uuid == clipInfoID {
-            if error != nil || !characteristic.isNotifying {
-                voice.status = "Voice clips unavailable on this connection."
-            }
-            return
-        }
         guard error == nil, characteristic.isNotifying else {
             failSetup(peripheral)
             return
         }
-        finishLinkIfReady(peripheral, characteristics: characteristic.service?.characteristics)
+        if characteristic.uuid == displayInfoID {
+            peripheral.readValue(for: characteristic)
+        } else {
+            finishLinkIfReady(peripheral, characteristics: characteristic.service?.characteristics)
+        }
     }
 
     private func finishLinkIfReady(_ peripheral: CBPeripheral, characteristics: [CBCharacteristic]?) {
-        guard !connected,
-              characteristics?.contains(where: { $0.uuid == tapID && $0.isNotifying }) == true else { return }
+        guard !connected, deviceInfo != nil, !requestingWideband, let characteristics,
+              [tapID, clipInfoID, clipDataID].allSatisfy({ id in
+                  characteristics.contains { $0.uuid == id && $0.isNotifying }
+              }) else { return }
         rememberedID = peripheral.identifier
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.rememberedKey)
         discovering = false
@@ -491,21 +475,23 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             receiveFirmwareStatus(characteristic, error: error)
             return
         }
-        if [deviceInfoID, compatibilitySettingsID, displayInfoID].contains(characteristic.uuid) {
-            pendingDeviceInfo.remove(characteristic.uuid)
-            guard error == nil, let data = characteristic.value, let info = CharmDeviceInfo(data, includesLayout: characteristic.uuid == displayInfoID) else {
-                if deviceInfo == nil && pendingDeviceInfo.isEmpty {
-                    deviceInfoStatus = "Couldn’t read Stick settings. Disconnect and reconnect to try again."
+        if characteristic.uuid == displayInfoID {
+            guard error == nil, let data = characteristic.value, let channels = characteristic.service?.characteristics else {
+                if deviceInfo == nil { failSetup(peripheral) }
+                return
+            }
+            guard let info = CharmDeviceInfo(data) else {
+                if data.count >= 3, Version(components: data.prefix(3).map(Int.init)) < CharmDeviceInfo.minimumFirmware {
+                    requireFirmwareUpdate()
+                } else if deviceInfo == nil {
+                    failSetup(peripheral)
                 }
                 return
             }
-            if characteristic.uuid == compatibilitySettingsID {
-                settingsControl = characteristic
-            } else if settingsControl == nil {
-                settingsControl = dedicatedSettingsControl
+            if deviceInfo == nil && !configureLink(peripheral, characteristics: channels) {
+                failSetup(peripheral)
+                return
             }
-            if deviceInfo?.supportsDisplayLayout == true && !info.supportsDisplayLayout { return }
-            deviceInfoStatus = nil
             deviceInfo = info
             if firmwarePhase == .rebooting, firmwareLinkRestarted, let target = firmwareTarget,
                peripheral.identifier == target.id {
@@ -515,15 +501,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
                     finishFirmwareUpdate("The Stick restarted with firmware \(info.version). Try installing the update again.")
                 }
             }
-            requestWidebandIfReady()
-            if let expectedSettings {
-                var confirmed = info.settings
-                if !expectsDisplayLayout {
-                    confirmed.layout = expectedSettings.layout
-                    confirmed.hideBattery = expectedSettings.hideBattery
-                }
-                if confirmed == expectedSettings { finishSettings(nil) }
-            }
+            if expectedSettings == info.settings { finishSettings(nil) }
             if let pendingAvatarChecksum, info.avatarChecksum == pendingAvatarChecksum {
                 finishAvatar(nil)
             }
@@ -554,7 +532,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             advanceFirmwareUpdate(peripheral, characteristic: characteristic, error: error)
             return
         }
-        if characteristic.uuid == settingsID || characteristic.uuid == compatibilitySettingsID {
+        if characteristic.uuid == settingsID {
             if error != nil {
                 if pendingAvatarChecksum != nil {
                     finishAvatar("Couldn’t send the avatar. Check Bluetooth pairing and retry.")
@@ -566,6 +544,11 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         } else if characteristic.uuid == clipDataID {
             if requestingWideband {
                 requestingWideband = false
+                guard error == nil else {
+                    failSetup(peripheral)
+                    return
+                }
+                finishLinkIfReady(peripheral, characteristics: characteristic.service?.characteristics)
                 advanceTransfer(characteristic)
                 return
             }
@@ -716,59 +699,31 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         firmwareUpdateStatus = message
     }
 
-    private func requestWidebandIfReady() {
-        guard !updatingFirmware, !requestedWideband, transfer == nil, let peripheral, let clipData,
-              let deviceInfo, deviceInfo.version >= Version(components: [1, 4, 0]) else { return }
-        requestedWideband = true
-        requestingWideband = true
-        var command = Data()
-        command.appendLittleEndian(UInt32(0))
-        command.appendLittleEndian(StickAudioFormat.imaAdpcm.rawValue)
-        peripheral.writeValue(command, for: clipData, type: .withResponse)
-    }
-
     private func startTransfer(_ info: Data) {
-        guard let clipData, [8, 12, 16].contains(info.count) else { return }
+        guard let clipData, info.count == 16 else { return }
         func field(_ offset: Int) -> UInt32 {
             info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
         let generation = field(0)
         let length = Int(field(4))
-        let live = info.count >= 12
-        let format: StickAudioFormat
-        if info.count == 16 {
-            guard field(12) == StickAudioFormat.imaAdpcm.rawValue else { return }
-            format = .imaAdpcm
-        } else {
-            format = .muLaw
+        let state = field(8)
+        guard generation > 0, field(12) == StickAudioDecoder.sampleRate else { return }
+        if state == 2 {
+            lastStreamGeneration = generation
+            failTransfer("Live audio was interrupted. Move the Stick closer and try again.")
+            return
         }
-        let state = live ? field(8) : 1
-        guard generation > 0 else { return }
-        if live {
-            if state == 2 {
-                lastStreamGeneration = generation
-                failTransfer("Live audio was interrupted. Move the Stick closer and try again.")
-                return
-            }
-            guard state <= 1, state == 1 || length.isMultiple(of: chunkBytes) else { return }
-        } else {
-            guard length > 0, length <= CharmVoice.maxClipBytes, length.isMultiple(of: 2) else { return }
-        }
+        guard state <= 1, state == 1 || length.isMultiple(of: chunkBytes) else { return }
         if let transfer {
-            guard transfer.generation == generation, transfer.live == live, transfer.format == format, length >= transfer.length else { return }
+            guard transfer.generation == generation, length >= transfer.length else { return }
             transfer.length = length
             transfer.complete = state == 1
         } else {
-            guard !live || lastStreamGeneration != generation else { return }
-            voice.cancel()
+            guard lastStreamGeneration != generation else { return }
             diagnostics.record(.audioStarted)
-            transfer = VoiceTransfer(generation: generation, length: length, live: live, complete: state == 1, format: format)
-            if live {
-                lastStreamGeneration = generation
-                voice.beginLive(format: format)
-            } else {
-                voice.status = "Receiving voice clip…"
-            }
+            transfer = VoiceTransfer(generation: generation, length: length, complete: state == 1)
+            lastStreamGeneration = generation
+            voice.beginLive()
         }
         advanceTransfer(clipData)
     }
@@ -781,9 +736,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             transferTimeout = nil
             self.transfer = nil
             diagnostics.record(.audioReceived)
-            if transfer.live { voice.endLive() }
-            else { voice.transcribe(transfer.audio) }
-            requestWidebandIfReady()
+            voice.endLive()
             return
         }
         let readSize = transfer.nextReadSize(notifying: characteristic.isNotifying)
@@ -823,16 +776,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             return
         case .audio(let bytes): chunk = bytes
         }
-        if transfer.live {
-            voice.appendLive(chunk)
-        } else {
-            transfer.audio.append(chunk)
-            let percentage = transfer.offset * 100 / transfer.length
-            if percentage - transfer.displayedPercentage >= 5 {
-                transfer.displayedPercentage = percentage
-                voice.status = "Receiving voice clip… \(percentage)%"
-            }
-        }
+        voice.appendLive(chunk)
         advanceTransfer(clipData)
     }
 
@@ -840,7 +784,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         diagnostics.record(.audioFailed)
         transferTimeout?.cancel()
         transferTimeout = nil
-        if transfer?.live == true { voice.interruptTransfer() }
+        if transfer != nil { voice.interruptTransfer() }
         transfer = nil
         voice.status = message
     }

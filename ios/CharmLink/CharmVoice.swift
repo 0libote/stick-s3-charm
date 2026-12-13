@@ -15,10 +15,6 @@ extension Data {
 }
 
 final class CharmVoice: ObservableObject {
-    private static let sampleRate: UInt32 = 18_000
-    // Match the Stick firmware's 30-second cap for 16-bit mono PCM.
-    static let maxClipBytes = Int(sampleRate) * MemoryLayout<Int16>.size * 30
-
     @Published var status: String?
     @Published private(set) var transcript: String?
     let history: CharmHistory
@@ -31,9 +27,8 @@ final class CharmVoice: ObservableObject {
         self.canDeliver = canDeliver
     }
 
-    // Both Bluetooth formats transmit 8,000 encoded bytes per second.
     private static let segmentBytes = 32_000
-    private var liveDecoder = StickAudioDecoder(format: .muLaw)
+    private var liveDecoder = StickAudioDecoder()
     private var liveID: UUID?
     private var liveEngine = "Apple Speech"
     private var liveAuthorized = false
@@ -70,7 +65,7 @@ final class CharmVoice: ObservableObject {
         #endif
     }
 
-    func beginLive(format: StickAudioFormat) {
+    func beginLive() {
         cancel()
         deliverRecording = true
         #if canImport(Voz)
@@ -82,13 +77,13 @@ final class CharmVoice: ObservableObject {
                 comparison.voz = voz
                 comparison.vozEnabled = true
                 self.comparison = comparison
-                comparison.beginLive(format: format)
+                comparison.beginLive()
             }
         }
         #endif
         let id = UUID()
         liveID = id
-        liveDecoder = StickAudioDecoder(format: format)
+        liveDecoder = StickAudioDecoder()
         liveEngine = "Apple Speech"
         #if canImport(Voz)
         if deliverRecording, vozEnabled {
@@ -144,7 +139,7 @@ final class CharmVoice: ObservableObject {
         if let vozInput {
             let samples = liveDecoder.decode(compressed).map { Float($0) / 32_768 }
             if let count = vozFinalSamples?.count {
-                if count + samples.count <= Int(liveDecoder.format.rawValue) * 30 {
+                if count + samples.count <= Int(StickAudioDecoder.sampleRate) * 30 {
                     vozFinalSamples?.append(contentsOf: samples)
                 } else {
                     vozFinalSamples = nil
@@ -231,8 +226,8 @@ final class CharmVoice: ObservableObject {
 
         let count = min(Self.segmentBytes - liveSegmentBytes, liveBuffer.count)
         if count > 0 {
-            let rate = Double(liveDecoder.format.rawValue)
-            let frames = AVAudioFrameCount(count * liveDecoder.format.samplesPerByte)
+            let rate = Double(StickAudioDecoder.sampleRate)
+            let frames = AVAudioFrameCount(count * 2)
             guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate,
                                              channels: 1, interleaved: false),
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
@@ -360,7 +355,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func beginVoz(_ voz: Voz, id: UUID) {
-        let rate = Double(liveDecoder.format.rawValue)
+        let rate = Double(StickAudioDecoder.sampleRate)
         let (audio, input) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .bufferingOldest(256))
         let live = voz.liveTranscriber()
         vozInput = input
@@ -440,16 +435,9 @@ final class CharmVoice: ObservableObject {
     private var offlineID: UUID?
     private var offlineCompletion: ((Bool) -> Void)?
 
-    func transcribe(_ audio: Data, offlineID: UUID? = nil, recovered: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    func transcribe(_ audio: Data, offlineID: UUID, recovered: Bool, completion: @escaping (Bool) -> Void) {
         cancel()
         deliverRecording = !recovered
-        #if canImport(Voz)
-        if offlineID == nil && (testArmed || preparingTest) {
-            disarmTest()
-            status = "Comparison needs streaming firmware. This recording wasn’t sent."
-            return
-        }
-        #endif
         let id = UUID()
         self.offlineID = offlineID
         offlineCompletion = completion
@@ -572,7 +560,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func waveFile(_ pcm: Data) -> Data {
-        let sampleRate: UInt32 = offlineID == nil ? Self.sampleRate : 16_000
+        let sampleRate = StickAudioDecoder.sampleRate
         var wav = Data("RIFF".utf8)
         wav.appendLittleEndian(UInt32(36 + pcm.count))
         wav.append(contentsOf: "WAVEfmt ".utf8)

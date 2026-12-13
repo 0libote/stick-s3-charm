@@ -17,6 +17,8 @@ constexpr AvatarMotion motions[] = {
 #include "avatar_frames.inc"
 };
 
+constexpr const Avatar& defaultAvatar = motions[0].frames[0];
+
 struct AvatarFrame {
     const Avatar& pixels;
     int x, y;
