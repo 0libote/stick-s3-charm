@@ -1,12 +1,19 @@
-import OAuthProvider, { AuthorizationError } from "@cloudflare/workers-oauth-provider";
-import { deliverQueued, handleMCP } from "./events.mjs";
-import { authenticateDevice, boundedText, createPairing, enqueue, json, owner, pair, revokeDevice,
-  maxTranscriptBodyBytes, randomToken, sameSecret, seconds, sha256, sweep, tokenFormat } from "./store.mjs";
+import OAuthProvider, { AuthorizationError, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import { deliverQueued, handleMCP } from "./events";
+import { authenticateDevice, boundedText, createPairing, enqueue, isTranscript, json, owner, pair, revokeDevice,
+  maxTranscriptBodyBytes, randomToken, sameSecret, seconds, sha256, sweep, tokenFormat } from "./store";
 
 const scope = "charm.events";
 const bridgeVersion = "1.1.0";
 
-function allowedRedirect(raw) {
+interface BridgeEnv extends Env {
+  OWNER_KEY: string;
+  // Injected by the OAuth provider before dispatching handlers.
+  OAUTH_PROVIDER?: OAuthHelpers;
+}
+
+function allowedRedirect(raw: string | undefined) {
+  if (!raw) return false;
   try {
     const url = new URL(raw);
     return url.origin === "https://chatgpt.com" && !url.search && !url.hash && !url.username &&
@@ -15,10 +22,10 @@ function allowedRedirect(raw) {
   } catch { return false; }
 }
 
-const escape = value => String(value).replace(/[&<>"']/g, char =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const escape = (value: string) => String(value).replace(/[&<>"']/g, char =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
 
-function page(title, content, status = 200, referrerPolicy = "no-referrer") {
+function page(title: string, content: string, status = 200, referrerPolicy = "no-referrer") {
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
 <main><h1>${title}</h1>${content}</main></html>`, {
@@ -32,7 +39,8 @@ function page(title, content, status = 200, referrerPolicy = "no-referrer") {
 
 const password = '<label>Bridge owner key <input type="password" name="ownerKey" autocomplete="off" required></label>';
 const defaultHandler = {
-  async fetch(request, env, ctx) {
+  async fetch(request: Request, env: BridgeEnv, ctx: ExecutionContext) {
+    if (!env.OAUTH_PROVIDER) throw new Error("Missing OAuth provider");
     const url = new URL(request.url);
     const { pathname, origin } = url;
     if (pathname === "/") return page("Charm private bridge", '<p><a href="/owner">Pair or revoke a phone</a></p>');
@@ -76,7 +84,7 @@ const defaultHandler = {
       if (!(await sameSecret(form.get("ownerKey"), env.OWNER_KEY))) {
         return page("Access denied", "<p>The bridge owner key did not match.</p>", 403);
       }
-      if (authorizing) {
+      if (authorization) {
         const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
           request: authorization, userId: owner, metadata: {}, scope: [scope], props: { owner },
         });
@@ -87,7 +95,7 @@ const defaultHandler = {
         return page("Pair a phone", `<p>Enter this one-time code in Charm Link within ten minutes.</p><pre>${code}</pre>`);
       }
       if (form.get("action") === "list") {
-        const { results } = await env.DB.prepare("SELECT id FROM devices WHERE id!='owner-smoke'").all();
+        const { results } = await env.DB.prepare("SELECT id FROM devices WHERE id!='owner-smoke'").all<{ id: string }>();
         return page("Paired phones", results.length
           ? "<ul>" + results.map(({ id }) => `<li><code>${escape(id)}</code></li>`).join("") + "</ul>"
           : "<p>No phones have paired yet.</p>");
@@ -122,8 +130,9 @@ const defaultHandler = {
     if (!["/device/pair", "/device/revoke", "/device/version", "/transcripts"].includes(pathname)) return json({ error: "not_found" }, 404);
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (pathname === "/device/pair") {
-      const data = JSON.parse(await boundedText(request, 1024));
-      const credential = await pair(env.DB, data.code);
+      const data: unknown = JSON.parse(await boundedText(request, 1024));
+      const code = data && typeof data === "object" && "code" in data ? data.code : null;
+      const credential = await pair(env.DB, code);
       return credential ? json(credential) : json({ error: "pairing_code_invalid" }, 401);
     }
 
@@ -140,10 +149,11 @@ const defaultHandler = {
     let body;
     try { body = await boundedText(request, maxTranscriptBodyBytes); }
     catch (error) {
-      if (error.message === "body_too_large") return json({ error: "transcript_too_large" }, 413);
+      if (error instanceof Error && error.message === "body_too_large") return json({ error: "transcript_too_large" }, 413);
       throw error;
     }
-    const input = JSON.parse(body);
+    const input: unknown = JSON.parse(body);
+    if (!isTranscript(input)) return json({ error: "invalid_transcript" }, 400);
     const response = await enqueue(env.DB, input, device.id);
     if (response.status === 202) ctx.waitUntil(deliverQueued(env.DB, input.requestId.toLowerCase()).catch(() => {
       console.error("Charm delivery", { stage: "worker_error" });
@@ -152,13 +162,16 @@ const defaultHandler = {
   },
 };
 
-function oauth(origin) {
-  return new OAuthProvider({
+function oauth(origin: string) {
+  return new OAuthProvider<BridgeEnv>({
     apiRoute: origin + "/mcp",
     resourceMetadata: { resource: origin + "/mcp", authorization_servers: [origin] },
     clientIdMetadataDocumentEnabled: false,
     apiHandler: { async fetch(request, env, ctx) {
-      if (ctx.props?.owner !== owner || !ctx.auth?.scope.includes(scope)) return json({ error: "owner_required" }, 403);
+      const { props } = ctx;
+      if (!props || typeof props !== "object" || !("owner" in props) || props.owner !== owner ||
+          !("auth" in ctx) || !ctx.auth || typeof ctx.auth !== "object" || !("scope" in ctx.auth) ||
+          !Array.isArray(ctx.auth.scope) || !ctx.auth.scope.includes(scope)) return json({ error: "owner_required" }, 403);
       if (new URL(request.url).pathname !== "/mcp") return json({ error: "not_found" }, 404);
       if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
       return handleMCP(request, env.DB, owner);
@@ -193,4 +206,4 @@ export default {
     await sweep(env.DB);
     await deliverQueued(env.DB);
   },
-};
+} satisfies ExportedHandler<BridgeEnv>;

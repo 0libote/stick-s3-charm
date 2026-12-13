@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "charm-private-bridge",
-  "main": "worker.mjs",
+  "main": "worker.ts",
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "vars": { "BRIDGE_ORIGIN": "https://charm-private-bridge.example.invalid" },

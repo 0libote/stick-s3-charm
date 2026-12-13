@@ -1,4 +1,4 @@
-import { boundedText, eventName, owner as soleOwner, seconds } from "./store.mjs";
+import { boundedText, eventName, owner as soleOwner, seconds } from "./store";
 
 const encoder = new TextEncoder();
 const eventDefinition = {
@@ -14,15 +14,29 @@ const eventDefinition = {
   },
 };
 
-function result(id, value) {
+interface Subscription {
+  id: string;
+  callback_url: string;
+  secret: string;
+}
+
+type WebhookPayload =
+  | { type: "verification"; challenge: string }
+  | { eventId: string; name: string; timestamp: string; data: { requestId: string; text: string }; cursor: null };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function result(id: unknown, value: unknown) {
   return Response.json({ jsonrpc: "2.0", id, result: value });
 }
 
-function failure(id, code, message, data) {
+function failure(id: unknown, code: number, message: string, data?: unknown) {
   return Response.json({ jsonrpc: "2.0", id, error: { code, message, data } });
 }
 
-function callbackURL(value) {
+function callbackURL(value: unknown) {
   if (typeof value !== "string" || value.length > 4096) throw new Error("Invalid callback URL");
   const url = new URL(value);
   const host = url.hostname;
@@ -35,14 +49,14 @@ function callbackURL(value) {
   return url.href;
 }
 
-function signingBytes(secret) {
+function signingBytes(secret: string) {
   if (typeof secret !== "string" || !secret.startsWith("whsec_")) throw new Error("Invalid secret");
   const bytes = Uint8Array.from(atob(secret.slice(6)), character => character.charCodeAt(0));
   if (bytes.length < 24 || bytes.length > 64) throw new Error("Invalid key length");
   return bytes;
 }
 
-async function sendWebhook(subscription, id, payload) {
+async function sendWebhook(subscription: Subscription, id: string, payload: WebhookPayload) {
   const url = callbackURL(subscription.callback_url);
   const body = JSON.stringify(payload);
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -65,22 +79,23 @@ async function sendWebhook(subscription, id, payload) {
   });
 }
 
-async function currentSubscription(db, owner) {
+async function currentSubscription(db: D1Database, owner: string) {
   return db.prepare("SELECT id,callback_url,secret,expiry FROM subscription WHERE owner=? AND expiry>?")
-    .bind(owner, seconds()).first();
+    .bind(owner, seconds()).first<Subscription>();
 }
 
-async function changeSubscription(db, owner, method, params, id) {
-  const stage = (value) => console.log("Charm subscription", { method, stage: value });
+async function changeSubscription(db: D1Database, owner: string, method: "events/subscribe" | "events/unsubscribe",
+  params: Record<string, unknown>, id: unknown) {
+  const stage = (value: string) => console.log("Charm subscription", { method, stage: value });
   stage("received");
-  const reject = (value, code = -32602, data) => {
+  const reject = (value: string, code = -32602, data?: unknown) => {
     stage(value);
     return failure(id, code, value, data);
   };
   const delivery = params.delivery;
   const args = params.arguments ?? {};
   if (params.name !== eventName || typeof args !== "object" || Array.isArray(args) ||
-      Object.keys(args).length || delivery?.mode !== "webhook") return reject("invalid_event_or_arguments");
+      Object.keys(args).length || !isRecord(delivery) || delivery.mode !== "webhook") return reject("invalid_event_or_arguments");
   let url;
   try { url = callbackURL(delivery.url); }
   catch { return reject("callback_origin_rejected", -32015, { reason: "callback_not_allowed" }); }
@@ -96,9 +111,12 @@ async function changeSubscription(db, owner, method, params, id) {
     stage("unsubscribe_completed");
     return result(id, {});
   }
-  try { signingBytes(delivery.secret); }
+  try {
+    if (typeof delivery.secret !== "string") throw new Error("Missing secret");
+    signingBytes(delivery.secret);
+  }
   catch { return reject("invalid_signing_secret"); }
-  if (params.ttlMs != null && (!Number.isSafeInteger(params.ttlMs) || params.ttlMs < 1000)) {
+  if (params.ttlMs != null && (typeof params.ttlMs !== "number" || !Number.isSafeInteger(params.ttlMs) || params.ttlMs < 1000)) {
     return reject("invalid_lifetime");
   }
   stage("checking_existing_subscription");
@@ -115,7 +133,8 @@ async function changeSubscription(db, owner, method, params, id) {
         await response.body?.cancel();
         throw new Error("verification_rejected");
       }
-      const answer = encoder.encode(JSON.parse(await boundedText(response, 4096)).challenge ?? "");
+      const reply: unknown = JSON.parse(await boundedText(response, 4096));
+      const answer = encoder.encode(isRecord(reply) && typeof reply.challenge === "string" ? reply.challenge : "");
       const expected = encoder.encode(challenge);
       let diff = answer.length ^ expected.length;
       for (let n = 0; n < expected.length; n++) diff |= expected[n] ^ (answer[n] ?? 0);
@@ -135,7 +154,7 @@ async function changeSubscription(db, owner, method, params, id) {
   return result(id, { id: subID, refreshBefore: new Date(expiry * 1000).toISOString(), cursor: null, truncated: false });
 }
 
-export async function deliverQueued(db, requestID = null) {
+export async function deliverQueued(db: D1Database, requestID?: string) {
   const subscription = await currentSubscription(db, soleOwner);
   if (!subscription) return;
   const now = seconds();
@@ -144,7 +163,7 @@ export async function deliverQueued(db, requestID = null) {
         .bind(requestID, now, now)
     : db.prepare("SELECT id FROM requests WHERE state='queued' AND device_id!='owner-smoke' AND next_attempt<=? AND expires>? ORDER BY next_attempt LIMIT 4")
         .bind(now, now);
-  const { results } = await selection.all();
+  const { results } = await selection.all<{ id: string }>();
   for (const { id } of results) {
     const lease = crypto.randomUUID();
     const current = seconds();
@@ -153,7 +172,7 @@ export async function deliverQueued(db, requestID = null) {
       AND (subscription_id IS NULL OR subscription_id=?)
       AND EXISTS (SELECT 1 FROM devices WHERE devices.id=requests.device_id)
       AND EXISTS (SELECT 1 FROM subscription WHERE owner=? AND id=? AND expiry>?)
-      RETURNING *`).bind(lease, current + 30, subscription.id, id, current, current, subscription.id, soleOwner, subscription.id, current).first();
+      RETURNING *`).bind(lease, current + 30, subscription.id, id, current, current, subscription.id, soleOwner, subscription.id, current).first<{ created: number; transcript: string; attempts: number }>();
     if (!row) continue;
     let status = 503;
     try {
@@ -174,13 +193,12 @@ export async function deliverQueued(db, requestID = null) {
     console.log("Charm event delivery", { stage: state });
   }
 }
-export async function handleMCP(request, db, owner) {
-  let message;
+export async function handleMCP(request: Request, db: D1Database, owner: string) {
+  let message: unknown;
   try { message = JSON.parse(await boundedText(request)); }
   catch { return failure(null, -32700, "Invalid JSON"); }
-  const { id = null, method, params = {} } = message ?? {};
-  if (message?.jsonrpc !== "2.0" || typeof method !== "string" || !params ||
-      typeof params !== "object" || Array.isArray(params)) return failure(id, -32600, "Invalid request");
+  const { id = null, method, params = {}, jsonrpc } = isRecord(message) ? message : {};
+  if (jsonrpc !== "2.0" || typeof method !== "string" || !isRecord(params)) return failure(id, -32600, "Invalid request");
   switch (method) {
     case "server/discover":
       return result(id, { resultType: "complete", supportedVersions: ["2026-07-28"],

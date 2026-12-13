@@ -73,6 +73,7 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
   const oversized = { requestId: randomUUID(), text: "é".repeat(32769) };
   assert.equal((await post("/transcripts", oversized, a.token)).status, 400);
   assert.equal((await post("/transcripts", { ...oversized, text: "a".repeat(131072) }, a.token)).status, 413);
+  assert.equal((await post("/transcripts", { ...request, text: 42 }, a.token)).status, 400);
   const arrivals = await Promise.all([post("/transcripts", request, a.token), post("/transcripts", request, a.token)]);
   assert.deepEqual(arrivals.map(response => response.status), [202, 202]);
   assert.equal((await post("/transcripts", request, b.token)).status, 409);
@@ -133,6 +134,8 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
     name: "voice_request.created", arguments: {},
     delivery: { mode: "webhook", url: callback, secret: "whsec_" + signingKey.toString("base64") },
   };
+  assert.equal((await rpc("events/subscribe", { ...subscription, ttlMs: "1000" })).error.code, -32602);
+  assert.equal((await rpc("events/subscribe", { ...subscription, delivery: [] })).error.code, -32602);
   const smoke = { ownerKey, action: "smoke", phrase: "Synthetic typed test" };
   assert.equal((await form("/owner", smoke)).status, 409);
   assert.equal((await form("/owner", { ...smoke, ownerKey: "incorrect" })).status, 403);

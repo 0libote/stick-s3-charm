@@ -26,7 +26,7 @@ MCP Events supports subscriptions with dots, subject to account and workspace co
 
 ## Private hosted test
 
-The [hosted bridge source](../hosted-bridge/worker.mjs) targets a private ChatGPT Site with MCP enabled and a D1 binding named `DB`. Package it as `dist/server/index.js` and include the supplied Drizzle migration. Sites provides the authenticated owner identity. The bridge uses that identity to scope subscriptions and the test form, and accepts callback URLs on OpenAI-operated domains.
+The [hosted bridge source](../hosted-bridge/index.ts) targets a private ChatGPT Site with MCP enabled and a D1 binding named `DB`. Run `npm ci --prefix self-hosted` and `npm run build:hosted --prefix self-hosted` from the repository root to compile `hosted-bridge/dist/server/index.js`. Include the supplied Drizzle migration when packaging the Site. Sites provides the authenticated owner identity. The bridge uses that identity to scope subscriptions and the test form, and accepts callback URLs on OpenAI-operated domains.
 
 After connecting the Site’s `/mcp` endpoint with OAuth, ask the Dot to subscribe to `voice_request.created` and acknowledge the phrase without taking any other action. Open the private bridge page and submit the test phrase. A success message confirms ChatGPT accepted the callback. The Dot’s reply is the separate confirmation that it processed the event.
 

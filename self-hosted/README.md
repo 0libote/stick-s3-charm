@@ -4,6 +4,8 @@ The bridge delivers transcripts from one owner's paired iPhone to one subscribed
 
 ## 1. Deploy in your own Cloudflare account
 
+**Upgrading an existing bridge** — Change only the `main` entry in `wrangler.local.jsonc` to `worker.ts`. From this directory, run `npm ci`, `npm test`, then `npx wrangler deploy --config wrangler.local.jsonc --keep-vars`. Skip the initial setup below and keep your existing resources and owner key.
+
 1. From this directory run `npm ci` and `npm test`. Run `npx wrangler login` if needed, then use `npx wrangler whoami` to verify your account. Enable its workers.dev subdomain in the Cloudflare dashboard if needed. Use the Workers Free plan and the default HTTPS hostname.
 2. Check that the Worker name is unused. In that same account, create a D1 database named `charm-link-owner-beta` and a Workers KV namespace named `charm-link-owner-beta-oauth`. Note the account ID, database ID, namespace ID and the workers.dev subdomain label. Each owner uses their own account and resources.
 3. Substitute those four values below. Use the subdomain label alone, without `.workers.dev`.

@@ -6,7 +6,7 @@ Run commands from the repository root.
 
 ## Development checks
 
-GitHub Actions checks pull requests and pushes to `main`. It builds the Stick S3 firmware, packages a Bluetooth update with a disposable key, and builds the standard Charm Link iOS app without code signing. The bridge job runs the self-hosted integration test, checks hosted Worker syntax, and dry-runs the website bundle.
+GitHub Actions checks pull requests and pushes to `main`. It builds the Stick S3 firmware, packages a Bluetooth update with a disposable key, and builds the standard Charm Link iOS app without code signing. The bridge job type-checks both TypeScript Workers, builds and tests both bridges, and dry-runs the website bundle.
 
 Run the host tests and bridge checks from the repository root with Clang, Swift, and Node.js 24 installed:
 
@@ -15,7 +15,8 @@ bash scripts/test-firmware.sh
 bash scripts/test-ios.sh
 npm ci --prefix self-hosted
 npm test --prefix self-hosted
-node --check hosted-bridge/worker.mjs
+npm run build:hosted --prefix self-hosted
+node --test hosted-bridge/test.mjs
 ```
 
 ## Hardware checks
