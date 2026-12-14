@@ -430,7 +430,7 @@ private struct StickDisplayPreview: View {
         let idleHint: String = switch talkMode {
         case .pushToTalk: "HOLD TO RECORD"
         case .toggle: "TAP TO RECORD"
-        case .both: classic ? "TAP OR HOLD TO RECORD" : "TAP OR HOLD\nTO RECORD"
+        case .both: "TAP OR HOLD\nTO RECORD"
         }
         let label: String = switch screen {
         case .listening, .latched: "Listening"
@@ -463,7 +463,7 @@ private struct StickDisplayPreview: View {
                 }
                 lcdText(classic ? (screen.linked ? "PHONE LINKED" : "CHARM") : (screen.linked ? "Linked" : "Offline"),
                         size: 9, color: classic && screen.linked ? mint : muted)
-                    .frame(width: 102, alignment: .leading).position(x: classic ? 59 : 72, y: headerY)
+                    .frame(width: classic ? 80 : 66, alignment: .leading).position(x: classic ? 48 : 54, y: headerY)
                 if !batteryHidden || battery <= 20 {
                     lcdText(batteryText, size: 9, color: battery <= 20 ? color(0xFD0F) : muted)
                         .frame(width: 30, alignment: .trailing).position(x: classic ? 111 : 109, y: headerY)
@@ -477,9 +477,10 @@ private struct StickDisplayPreview: View {
                 }
                 if !classic && screen.recording {
                     Circle().fill(red).frame(width: minimal ? 20 : 6, height: minimal ? 20 : 6)
-                        .position(x: minimal ? 67 : 14, y: minimal ? 79 : 126)
+                        .position(x: 67, y: minimal ? 79 : 125)
                 }
-                lcdText(label, size: 17, color: classic ? ice : accent).position(x: 67, y: labelY)
+                lcdText(label, size: 17, color: classic ? ice : accent)
+                    .frame(width: 119).position(x: 67, y: labelY)
                 if !classic && screen == .sending {
                     Rectangle().fill(color(0x29CA)).frame(width: 109, height: 5).position(x: 67.5, y: 168.5)
                     Rectangle().fill(accent).frame(width: 69, height: 5).position(x: 47.5, y: 168.5)
@@ -488,7 +489,8 @@ private struct StickDisplayPreview: View {
                 if !classic {
                     Rectangle().fill(color(0x1947)).frame(width: 119, height: 28).position(x: 67.5, y: 214)
                 }
-                lcdText(hint, size: 9, color: classic ? muted : color(0xEFBF)).position(x: 67, y: 214)
+                lcdText(hint, size: 9, color: classic ? muted : color(0xEFBF))
+                    .frame(width: 109).position(x: 67, y: 214)
             }
             .frame(width: 135, height: 240)
             .scaleEffect(scale, anchor: .topLeading)
@@ -499,7 +501,9 @@ private struct StickDisplayPreview: View {
 
     private func lcdText(_ string: String, size: CGFloat, color: Color) -> some View {
         Text(string).font(.system(size: size, weight: .medium, design: .monospaced))
-            .foregroundStyle(color).multilineTextAlignment(.center).fixedSize()
+            .foregroundStyle(color).multilineTextAlignment(.center)
+            .lineLimit(string.contains("\n") ? 2 : 1)
+            .minimumScaleFactor(0.7)
     }
 
     private func color(_ value: UInt16) -> Color {

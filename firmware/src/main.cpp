@@ -610,9 +610,12 @@ void drawFace(uint32_t now, unsigned motionTime) {
     }
     const bool minimalActive = compact && deviceSettings.layout == charm::DisplayLayout::Minimal;
     if (!classic && audioState == AudioState::Recording) {
-        frame.fillCircle(minimalActive ? 67 : 14, minimalActive ? 79 : 126, minimalActive ? 10 : 3, red);
+        frame.fillCircle(67, minimalActive ? 79 : 125, minimalActive ? 10 : 3, red);
     }
-    frame.setTextSize(2);
+    // Keep the status inside the same eight-pixel margins as the hint panel.
+    const int contentWidth = frame.width() - 16;
+    const int labelWidth = frame.textWidth(label);
+    frame.setTextSize(labelWidth * 2 > contentWidth ? float(contentWidth) / labelWidth : 2.0f, 2);
     frame.setTextColor(classic ? readyColor : accent);
     frame.drawString(label, 67, classic ? 177 : compact ? 145 : 169);
     frame.setTextSize(1);
@@ -622,9 +625,9 @@ void drawFace(uint32_t now, unsigned motionTime) {
         snprintf(transferText, sizeof(transferText), "%d%%", progress);
         frame.drawString(transferText, 67, 184);
     }
-    if (!classic) frame.fillRect(8, 200, 119, 28, 0x1947);
+    if (!classic) frame.fillRect(8, 200, contentWidth, 28, 0x1947);
     frame.setTextColor(classic ? muted : 0xEFBF);
-    if (!classic && strcmp(hint, "TAP OR HOLD TO RECORD") == 0) {
+    if (strcmp(hint, "TAP OR HOLD TO RECORD") == 0) {
         frame.drawString("TAP OR HOLD", 67, 209);
         frame.drawString("TO RECORD", 67, 220);
     } else {
