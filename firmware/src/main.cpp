@@ -60,6 +60,7 @@ charm::Avatar avatar = charm::defaultAvatar;
 charm::Avatar pendingAvatar{};
 std::mutex avatarMutex;
 BLECharacteristic *displayInfoCharacteristic;
+BLEServer *bleServer = nullptr;
 BLECharacteristic *batteryCharacteristic = nullptr;
 int batteryMv = 0;
 constexpr size_t bleChunkBytes = 480;
@@ -70,10 +71,18 @@ constexpr uint32_t transferIdleMs = 12000;
 constexpr uint32_t sentDisplayMs = 1500;
 constexpr uint32_t batteryPollMs = 5000;
 constexpr uint32_t panelWakeMs = 120;
-constexpr uint16_t fastAdvMin = 0xA0;   // 100 ms
-constexpr uint16_t fastAdvMax = 0xC8;   // 125 ms
-constexpr uint16_t slowAdvMin = 0x320; // 500 ms
-constexpr uint16_t slowAdvMax = 0x3C0; // 600 ms
+constexpr uint16_t fastAdvMin = 0xA0;    // 100 ms
+constexpr uint16_t fastAdvMax = 0xC8;    // 125 ms
+constexpr uint16_t slowAdvMin = 0x640;  // 1000 ms
+constexpr uint16_t slowAdvMax = 0x7D0;  // 1250 ms
+constexpr uint16_t idleConnMin = 120;   // 150 ms in 1.25 ms units
+constexpr uint16_t idleConnMax = 160;   // 200 ms
+constexpr uint16_t idleConnLatency = 9; // radio may skip events up to a 2 s budget
+constexpr uint16_t streamConnMin = 24;  // 30 ms
+constexpr uint16_t streamConnMax = 40;  // 50 ms
+constexpr uint16_t connTimeout = 500;   // 5 s in 10 ms units
+esp_bd_addr_t peerAddress{};
+bool havePeer = false;
 bool btSleep = false;
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
@@ -150,9 +159,15 @@ FirmwareUpdateCallbacks firmwareUpdateCallbacks;
 class ConnectionCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *) override { linked = true; }
 
+    void onConnect(BLEServer *, esp_ble_gatts_cb_param_t *param) override {
+        memcpy(peerAddress, param->connect.remote_bda, sizeof(peerAddress));
+        havePeer = true;
+    }
+
     void onDisconnect(BLEServer *) override {
         ++disconnects;
         linked = false;
+        havePeer = false;
         {
             std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
             firmwareUpdate.disconnected();
@@ -715,7 +730,7 @@ void setup() {
     audioSecurity.setAuthenticationMode(ESP_LE_AUTH_BOND);
     audioSecurity.setCapability(ESP_IO_CAP_NONE);
     audioSecurity.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-    auto *server = BLEDevice::createServer();
+    auto *server = bleServer = BLEDevice::createServer();
     server->setCallbacks(&connectionCallbacks);
     auto *service = server->createService(BLEUUID(serviceId), 38);
     // Keep the retired settings slots in place for phones that cache GATT handles across upgrades.
@@ -763,6 +778,10 @@ void setup() {
     advertising->setScanResponse(true);
     advertising->setMinInterval(fastAdvMin);
     advertising->setMaxInterval(fastAdvMax);
+    // The connection range iOS reads from the advertisement, so a fresh link
+    // starts at the idle interval instead of the stock 20-50 ms.
+    advertising->setMinPreferred(idleConnMin);
+    advertising->setMaxPreferred(idleConnMax);
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
@@ -924,6 +943,23 @@ void loop() {
         advertising->setMinInterval(fastAdvMin);
         advertising->setMaxInterval(fastAdvMax);
         if (!linked) advertising->start();
+    }
+
+    // Nothing streams most of the time, so trade latency for a resting radio:
+    // a 150-200 ms interval with latency 9 lets the controller skip almost
+    // every connection event until data is queued. Requests are advisory; the
+    // phone stays authoritative and may throttle repeats.
+    const bool streaming = audioState == AudioState::Recording || transferring;
+    static int appliedConnMode = -1;
+    static uint32_t lastConnUpdate = 0;
+    if (!linked) {
+        appliedConnMode = -1;
+    } else if (havePeer && appliedConnMode != (streaming ? 1 : 0) && now - lastConnUpdate >= 1000) {
+        appliedConnMode = streaming;
+        lastConnUpdate = now;
+        bleServer->updateConnParams(peerAddress,
+            streaming ? streamConnMin : idleConnMin, streaming ? streamConnMax : idleConnMax,
+            streaming ? 0 : idleConnLatency, connTimeout);
     }
 
     static uint32_t panelWokeAt = 0;
