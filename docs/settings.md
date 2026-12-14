@@ -23,7 +23,7 @@ When a signed firmware release is available and the Stick supports Bluetooth upd
 
 **Diagnostics** keeps the last 100 timestamped stages on the phone and shows recording and audio-error counters since the Stick booted. Use **Share diagnostics** to export a report. It contains no transcripts, audio, or credentials.
 
-The battery reading is a filtered voltage estimate. The Stick samples between recordings, ignores brief voltage swings, and avoids reporting a rise when it detects battery-only power. When the screen times out, the LCD sleeps and the CPU drops to 80 MHz with Bluetooth connected.
+The battery reading is a filtered voltage estimate that follows the pack's resting discharge curve instead of a straight-line voltage mapping, so the mid-charge plateau no longer reads about twenty points high. The Stick samples between recordings, ignores brief voltage swings, and avoids reporting a rise when it detects battery-only power. When the screen times out, the LCD sleeps and the CPU drops to 80 MHz with Bluetooth connected.
 
 ## Battery diagnostics
 
@@ -33,7 +33,7 @@ Unplug the Stick to start a session. The report shows the first and last battery
 
 ## Battery standby
 
-From firmware 1.8.1, the Stick filters brief voltage changes and allows the displayed percentage to recover gradually on battery. The estimate survives deep sleep. While idle, the CPU runs at 80 MHz even with the screen lit, and static screens refresh once a second between animations. The unused external 5 V output stays off. [Read battery diagnostics over USB](development.md#battery-standby).
+From firmware 1.8.1, the Stick filters brief voltage changes and allows the displayed percentage to recover gradually on battery. The estimate survives deep sleep. While idle, the CPU runs at 80 MHz even with the screen lit, and static screens refresh once a second between animations. The unused external 5 V output stays off. From firmware 1.8.3, the Bluetooth radio sleeps between connection events and advertising slows to 500 ms while the Stick is idle on battery with the screen off, which makes **Keep Bluetooth awake** far cheaper. [Read battery diagnostics over USB](development.md#battery-standby).
 
 The Stick enters deep sleep on battery when the idle screen turns off. With pending clips, it waits for at least one idle minute to allow sync. The animated face refreshes less often while dimmed. Bluetooth disconnects and the green LED and external 5 V output turn off. Tap the blue button to wake and reconnect, or hold to record with offline recording enabled. Offline clips already saved in flash survive sleep. If you return to Bluetooth range while the Stick is asleep, wake it to start sync.
 

@@ -1,9 +1,31 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace charm {
+
+// Resting discharge curve for the 1S Li-Co pack. The PMIC's linear 3350-4150 mV
+// mapping reads about 20 points high through the mid-charge plateau, so the
+// Stick dies while showing a comfortable percentage.
+constexpr int lipoCurveMv[] = {3300, 3400, 3500, 3600, 3700, 3800, 3900, 4000, 4100, 4200};
+constexpr int lipoCurvePct[] = {0, 4, 11, 20, 30, 45, 58, 72, 87, 100};
+
+inline int lipoPercent(int mv) {
+    if (mv <= 0) return -1;
+    if (mv >= lipoCurveMv[sizeof(lipoCurveMv) / sizeof(*lipoCurveMv) - 1]) return 100;
+    if (mv <= lipoCurveMv[0]) return 0;
+    for (size_t i = 1; i < sizeof(lipoCurveMv) / sizeof(*lipoCurveMv); ++i) {
+        if (mv < lipoCurveMv[i]) {
+            return lipoCurvePct[i - 1] +
+                (mv - lipoCurveMv[i - 1]) * (lipoCurvePct[i] - lipoCurvePct[i - 1]) /
+                (lipoCurveMv[i] - lipoCurveMv[i - 1]);
+        }
+    }
+    return 100;
+}
+
 // Keep this state in RTC memory so a wake under a different load doesn't reset the gauge.
 class BatteryEstimate {
 public:

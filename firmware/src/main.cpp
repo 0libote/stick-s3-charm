@@ -28,7 +28,7 @@ constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
-constexpr uint8_t firmwareVersion[] = {1, 8, 2};
+constexpr uint8_t firmwareVersion[] = {1, 8, 3};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -70,6 +70,11 @@ constexpr uint32_t transferIdleMs = 12000;
 constexpr uint32_t sentDisplayMs = 1500;
 constexpr uint32_t batteryPollMs = 5000;
 constexpr uint32_t panelWakeMs = 120;
+constexpr uint16_t fastAdvMin = 0xA0;   // 100 ms
+constexpr uint16_t fastAdvMax = 0xC8;   // 125 ms
+constexpr uint16_t slowAdvMin = 0x320; // 500 ms
+constexpr uint16_t slowAdvMax = 0x3C0; // 600 ms
+bool btSleep = false;
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
 BLECharacteristic *tapCharacteristic;
@@ -182,13 +187,14 @@ class SettingsCallbacks : public BLECharacteristicCallbacks {
 SettingsCallbacks settingsCallbacks;
 
 int sampleBattery() {
-    rawBatteryPercent = M5.Power.getBatteryLevel();
     m5::M5PM1_Class::pwr_src_t source;
     const bool validSource = M5.getBoard() == m5::board_t::board_M5StickS3
         && M5.Power.M5pm1.getPowerSource(&source);
     batteryOnly = validSource && source == m5::M5PM1_Class::battery;
-    const int level = batteryEstimate.update(rawBatteryPercent, batteryOnly || !validSource);
     batteryMv = M5.Power.getBatteryVoltage();
+    rawBatteryPercent = charm::lipoPercent(batteryMv);
+    if (rawBatteryPercent < 0) rawBatteryPercent = M5.Power.getBatteryLevel();
+    const int level = batteryEstimate.update(rawBatteryPercent, batteryOnly || !validSource);
     if (validSource) {
         batterySession.sample(millis(), batteryOnly, batteryMv, level);
     }
@@ -266,11 +272,14 @@ void updateUsb() {
         const int command = Serial.read();
         if (command == 'I') {
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
-                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d sleep_s=%u sleep_mv=%d wake_mv=%d\n",
+                          "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u "
+                          "bt_sleep=%u/%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d sleep_s=%u sleep_mv=%d wake_mv=%d\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
-                rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()), temperatureRead(), deviceSettings.powerOffTimeout,
+                rawBatteryPercent, static_cast<unsigned>(getCpuFrequencyMhz()),
+                unsigned(btSleep), unsigned(btSleep && esp_bt_controller_is_sleeping()),
+                temperatureRead(), deviceSettings.powerOffTimeout,
                 static_cast<unsigned>(charm::avatarChecksum(avatar)),
                 static_cast<unsigned>(sampleRate),
                 static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors),
@@ -690,6 +699,16 @@ void setup() {
     M5.Display.setBrightness(deviceSettings.brightness);
     const bool displayReady = frame.createSprite(M5.Display.width(), M5.Display.height()) != nullptr;
 
+    // The stock Arduino core ships with controller modem sleep disabled, but
+    // the prebuilt libbt.a contains the full sleep machinery gated on this
+    // runtime config. btStart() only enables an already-initialized controller,
+    // so BLEDevice::init builds on this instead of replacing it. If this init
+    // fails, btStart() falls back to the stock no-sleep config.
+    esp_bt_controller_config_t btConfig = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    btConfig.sleep_mode = ESP_BT_SLEEP_MODE_1;
+    btConfig.sleep_clock = ESP_BT_SLEEP_CLOCK_RTC_SLOW;
+    btSleep = esp_bt_controller_init(&btConfig) == ESP_OK;
+
     BLEDevice::init("Charm");
     BLEDevice::setMTU(512);
     BLESecurity audioSecurity;
@@ -742,6 +761,8 @@ void setup() {
     auto *advertising = BLEDevice::getAdvertising();
     advertising->addServiceUUID(serviceId);
     advertising->setScanResponse(true);
+    advertising->setMinInterval(fastAdvMin);
+    advertising->setMaxInterval(fastAdvMax);
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
@@ -885,6 +906,25 @@ void loop() {
     }
     const uint32_t targetCpuMHz = quiet ? 80 : 160;
     if (getCpuFrequencyMhz() != targetCpuMHz) setCpuFrequencyMhz(targetCpuMHz);
+
+    static bool slowAdvertising = false;
+    if (!linked && quiet && batteryOnly && brightness == 0) {
+        if (!slowAdvertising) {
+            slowAdvertising = true;
+            auto *advertising = BLEDevice::getAdvertising();
+            advertising->stop();
+            advertising->setMinInterval(slowAdvMin);
+            advertising->setMaxInterval(slowAdvMax);
+            advertising->start();
+        }
+    } else if (slowAdvertising) {
+        slowAdvertising = false;
+        auto *advertising = BLEDevice::getAdvertising();
+        advertising->stop();
+        advertising->setMinInterval(fastAdvMin);
+        advertising->setMaxInterval(fastAdvMax);
+        if (!linked) advertising->start();
+    }
 
     static uint32_t panelWokeAt = 0;
     const bool brightnessChanged = brightness != appliedBrightness;

@@ -2,6 +2,21 @@
 #include <cassert>
 
 int main() {
+    assert(charm::lipoPercent(0) == -1);
+    assert(charm::lipoPercent(-1) == -1);
+    assert(charm::lipoPercent(3200) == 0);
+    assert(charm::lipoPercent(3300) == 0);
+    assert(charm::lipoPercent(3350) == 2);
+    assert(charm::lipoPercent(3500) == 11);
+    assert(charm::lipoPercent(3550) == 15);
+    assert(charm::lipoPercent(3650) == 25);
+    assert(charm::lipoPercent(3750) == 37);
+    assert(charm::lipoPercent(3800) == 45);
+    assert(charm::lipoPercent(3950) == 65);
+    assert(charm::lipoPercent(4150) == 93);
+    assert(charm::lipoPercent(4200) == 100);
+    assert(charm::lipoPercent(4300) == 100);
+
     charm::BatteryEstimate battery;
     assert(battery.update(-1, true) == -1);
     assert(battery.update(64, true) == 64);
