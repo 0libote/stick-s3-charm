@@ -487,8 +487,7 @@ void updateAudio(uint32_t now) {
     announceAudio();
 }
 
-void drawFace(uint32_t now, unsigned motionTime) {
-    frame.fillScreen(background);
+void drawFace(uint32_t now, unsigned motionTime, bool woke) {
     const bool phoneLinked = linked;
     const bool classic = deviceSettings.layout == charm::DisplayLayout::Classic;
     const uint16_t muted = 0xBDF7;
@@ -496,26 +495,6 @@ void drawFace(uint32_t now, unsigned motionTime) {
     const uint16_t amber = 0xFD6E;
     const uint16_t red = 0xFC10;
     const int headerY = classic ? 26 : 15;
-
-    frame.setTextSize(1);
-    frame.setTextDatum(middle_left);
-    frame.setTextColor(classic && phoneLinked ? mint : muted);
-    frame.drawString(classic ? (phoneLinked ? "PHONE LINKED" : "CHARM") :
-                     (phoneLinked ? "Linked" : "Offline"), classic ? 8 : 21, headerY);
-    if (!classic) {
-        if (phoneLinked) frame.fillCircle(13, headerY, 3, mint);
-        else frame.drawCircle(13, headerY, 3, muted);
-        frame.drawFastHLine(10, 28, 115, 0x29CA);
-    }
-
-    if (!deviceSettings.hideBattery || (batteryPercent >= 0 && batteryPercent <= 20)) {
-        char batteryText[6] = "--%";
-        if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
-        frame.setTextDatum(middle_right);
-        frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : muted);
-        frame.drawString(batteryText, classic ? 126 : 124, headerY);
-    }
-    frame.setTextDatum(middle_center);
 
     const char *label = "Ready";
     const bool recentTap = hasTapped && now - tappedAt < 1200;
@@ -595,9 +574,48 @@ void drawFace(uint32_t now, unsigned motionTime) {
         hint = deviceSettings.talkMode == Toggle ? "TAP TO RECORD" :
             deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
     }
+    const auto pose = charm::avatarFrame(avatar, motionTime);
+    // Only the linked Ready screen has no transient label, progress or recording marker.
+    static bool wasReady = false;
+    static charm::Avatar lastPixels;
+    static int lastX, lastY, lastBattery;
+    static uint32_t lastSettings;
+    const bool ready = phoneLinked && !active && !recentTap;
+    if (ready && wasReady && !woke && lastBattery == batteryPercent &&
+        lastSettings == deviceSettings.encode() && lastX == pose.x && lastY == pose.y &&
+        lastPixels == pose.pixels) return;
+    wasReady = ready;
+    if (ready) {
+        lastBattery = batteryPercent;
+        lastSettings = deviceSettings.encode();
+        lastX = pose.x;
+        lastY = pose.y;
+        lastPixels = pose.pixels;
+    }
+
+    frame.fillScreen(background);
+    frame.setTextSize(1);
+    frame.setTextDatum(middle_left);
+    frame.setTextColor(classic && phoneLinked ? mint : muted);
+    frame.drawString(classic ? (phoneLinked ? "PHONE LINKED" : "CHARM") :
+                     (phoneLinked ? "Linked" : "Offline"), classic ? 8 : 21, headerY);
+    if (!classic) {
+        if (phoneLinked) frame.fillCircle(13, headerY, 3, mint);
+        else frame.drawCircle(13, headerY, 3, muted);
+        frame.drawFastHLine(10, 28, 115, 0x29CA);
+    }
+
+    if (!deviceSettings.hideBattery || (batteryPercent >= 0 && batteryPercent <= 20)) {
+        char batteryText[6] = "--%";
+        if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
+        frame.setTextDatum(middle_right);
+        frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : muted);
+        frame.drawString(batteryText, classic ? 126 : 124, headerY);
+    }
+    frame.setTextDatum(middle_center);
+
     const bool compact = !classic && active;
     if (deviceSettings.layout != charm::DisplayLayout::Minimal || !active) {
-        const auto pose = charm::avatarFrame(avatar, motionTime);
         const int y = (classic ? 103 : compact ? 79 : 101) + pose.y;
         constexpr uint16_t palette[] = {readyColor, mint, amber, 0xD5FF};
         const int pixel = compact ? 5 : 7;
@@ -966,6 +984,7 @@ void loop() {
     }
 
     static uint32_t panelWokeAt = 0;
+    static bool wakePending = false;
     const bool brightnessChanged = brightness != appliedBrightness;
     if (brightnessChanged) {
         if (!brightness) M5.Display.sleep();
@@ -973,6 +992,7 @@ void loop() {
             if (appliedBrightness == 0) {
                 M5.Display.wakeup();
                 panelWokeAt = now;
+                wakePending = true;
             }
             M5.Display.setBrightness(brightness);
         }
@@ -995,14 +1015,15 @@ void loop() {
         (hasTapped && now - tappedAt < 1500);
     const uint32_t refreshMs = quiet && !recent ? 1000 : 250;
     if (brightness && now - panelWokeAt >= panelWakeMs &&
-        (brightnessChanged || settingsChanged || lastFrame < panelWokeAt || step != lastStep ||
+        (brightnessChanged || settingsChanged || wakePending || step != lastStep ||
          changed || now - lastFrame >= refreshMs)) {
         lastLink = connected;
         lastBattery = batteryPercent;
         lastQuiet = quiet;
         lastStep = step;
         lastFrame = now;
-        drawFace(now, motionTime);
+        drawFace(now, motionTime, wakePending);
+        wakePending = false;
     }
     updateLock.unlock();
     delay(idle ? 20 : audioState == AudioState::Idle && !transferring ? 12 : 5);
