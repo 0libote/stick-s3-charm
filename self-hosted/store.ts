@@ -105,11 +105,13 @@ export async function enqueue(db: D1Database, { requestId, text }: Transcript, d
   const normalized = text.trim();
   const hash = await sha256(normalized);
   const now = seconds();
-  await db.prepare(`INSERT INTO requests (id,device_id,body_hash,transcript,created,expires,next_attempt,state)
-    SELECT ?,?,?,?,?,?,?,'queued' FROM devices WHERE id=? ON CONFLICT(id) DO NOTHING`)
-    .bind(id, deviceID, hash, normalized, now, now + 3600, now, deviceID).run();
-  const row = await db.prepare("SELECT device_id,body_hash,state FROM requests WHERE id=?")
-    .bind(id).first<RequestStatus>();
+  const [, status] = await db.batch<RequestStatus>([
+    db.prepare(`INSERT INTO requests (id,device_id,body_hash,transcript,created,expires,next_attempt,state)
+      SELECT ?,?,?,?,?,?,?,'queued' FROM devices WHERE id=? ON CONFLICT(id) DO NOTHING`)
+      .bind(id, deviceID, hash, normalized, now, now + 3600, now, deviceID),
+    db.prepare("SELECT device_id,body_hash,state FROM requests WHERE id=?").bind(id),
+  ]);
+  const row = status.results[0];
   if (!row || row.device_id !== deviceID || row.body_hash !== hash) return json({ error: "request_unavailable" }, 409);
   return json({ state: row.state }, row.state === "queued" ? 202 : 200);
 }
