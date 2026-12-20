@@ -245,8 +245,9 @@ final class CharmDelivery: ObservableObject {
             endBackgroundTask()
             delivery = nil
         }
+        let maxAttempts = 5
         while enabled && !Task.isCancelled, let first = outbox.first {
-            if Date().timeIntervalSince(first.created) >= 3600 || first.attempts >= 5 {
+            if Date().timeIntervalSince(first.created) >= 3600 || first.attempts >= maxAttempts {
                 outbox.removeFirst()
                 try? saveOutbox()
                 status = "Delivery expired. Copy or share the latest transcript if needed."
@@ -255,10 +256,16 @@ final class CharmDelivery: ObservableObject {
             outbox[0].attempts += 1
             do { try saveOutbox() }
             catch { status = "Couldn’t save delivery progress."; return }
+            var throttled = false
             do {
                 let body = ["requestId": first.requestId.uuidString, "text": first.text]
                 let (data, response) = try await call(device.url, path: "transcripts", body: body, token: device.token)
-                guard !Task.isCancelled, enabled, outbox.first?.requestId == first.requestId else { return }
+                guard !Task.isCancelled, enabled else { return }
+                throttled = response.statusCode == 429 || response.value(forHTTPHeaderField: "Retry-After") != nil
+                guard outbox.first?.requestId == first.requestId else {
+                    if throttled { try? await Task.sleep(for: .seconds(2 << first.attempts)) }
+                    continue
+                }
                 if response.statusCode == 401 || response.statusCode == 403 {
                     setEnabled(false)
                     status = "Bridge rejected this phone. Re-pair it to send again."
@@ -285,10 +292,19 @@ final class CharmDelivery: ObservableObject {
                     continue
                 }
             } catch {
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, enabled else { return }
+                guard outbox.first?.requestId == first.requestId else { continue }
             }
-            status = "Queued on this iPhone. Retrying bridge delivery."
-            diagnostics.record(.bridgeRetry)
+            if first.attempts + 1 >= maxAttempts {
+                outbox.removeFirst()
+                try? saveOutbox()
+                status = "Delivery expired. Copy or share the latest transcript if needed."
+                diagnostics.record(.bridgeFailed)
+                guard throttled else { continue }
+            } else {
+                status = "Queued on this iPhone. Retrying bridge delivery."
+                diagnostics.record(.bridgeRetry)
+            }
             try? await Task.sleep(for: .seconds(2 << first.attempts))
         }
     }
