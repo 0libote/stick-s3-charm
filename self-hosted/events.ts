@@ -158,12 +158,10 @@ export async function deliverQueued(db: D1Database, requestID?: string) {
   const subscription = await currentSubscription(db, soleOwner);
   if (!subscription) return;
   const now = seconds();
-  const selection = requestID
-    ? db.prepare("SELECT id FROM requests WHERE id=? AND state='queued' AND next_attempt<=? AND expires>?")
-        .bind(requestID, now, now)
-    : db.prepare("SELECT id FROM requests WHERE state='queued' AND device_id!='owner-smoke' AND next_attempt<=? AND expires>? ORDER BY next_attempt LIMIT 4")
-        .bind(now, now);
-  const { results } = await selection.all<{ id: string }>();
+  const { results } = requestID
+    ? { results: [{ id: requestID }] }
+    : await db.prepare("SELECT id FROM requests WHERE state='queued' AND device_id!='owner-smoke' AND next_attempt<=? AND expires>? ORDER BY next_attempt LIMIT 4")
+        .bind(now, now).all<{ id: string }>();
   for (const { id } of results) {
     const lease = crypto.randomUUID();
     const current = seconds();
