@@ -63,6 +63,7 @@ final class CharmHistory: ObservableObject {
 
     func matching(_ query: String, filter: Filter) -> [CharmHistoryEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if filter == .all && term.isEmpty { return entries }
         return entries.filter { entry in
             if filter == .favorites && entry.isFavorite != true { return false }
             if filter == .partial && !entry.isPartial { return false }
