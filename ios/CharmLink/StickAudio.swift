@@ -9,9 +9,11 @@ struct StickAudioDecoder {
     mutating func decode(_ bytes: Data) -> [Int16] {
         var samples: [Int16] = []
         samples.reserveCapacity(bytes.count * 2)
-        for byte in bytes {
-            samples.append(decodeNibble(Int(byte & 15)))
-            samples.append(decodeNibble(Int(byte >> 4)))
+        bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            for byte in raw {
+                samples.append(decodeNibble(Int(byte & 15)))
+                samples.append(decodeNibble(Int(byte >> 4)))
+            }
         }
         return samples
     }
