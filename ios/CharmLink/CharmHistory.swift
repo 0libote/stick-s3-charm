@@ -8,6 +8,23 @@ struct CharmHistoryEntry: Codable, Identifiable {
     let isPartial: Bool
     // Entries saved before favourites were introduced omit this field.
     var isFavorite: Bool? = nil
+    var tags: [String]? = nil
+
+    var title: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = trimmed.split(whereSeparator: { ".!?\n".contains($0) }).first ?? trimmed[...]
+        let words = first.split(whereSeparator: \.isWhitespace)
+        let summary = words.prefix(8).joined(separator: " ")
+        return String(summary.prefix(56)) + (words.count > 8 || summary.count > 56 ? "…" : "")
+    }
+
+    var labels: [String] {
+        if let tags { return tags }
+        let words = Set(text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        return [("Reminder", ["remind", "remember", "tomorrow"]), ("Idea", ["idea", "ideas"]),
+                ("Shopping", ["buy", "shopping", "groceries"]), ("Work", ["meeting", "project", "deadline"])]
+            .compactMap { words.isDisjoint(with: $0.1) ? nil : $0.0 }
+    }
 }
 
 final class CharmHistory: ObservableObject {
@@ -40,15 +57,23 @@ final class CharmHistory: ObservableObject {
     }
 
     @discardableResult
-    func append(_ text: String, engine: String, isPartial: Bool = false, offlineID: UUID? = nil) -> Bool {
+    func append(_ text: String, engine: String, isPartial: Bool = false, offlineID: UUID? = nil, recovered: Bool = false) -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        if let offlineID, entries.contains(where: { $0.id == offlineID }) { return false }
+        if let offlineID, let index = entries.firstIndex(where: { $0.id == offlineID }) {
+            let prior = entries[index]
+            guard recovered, prior.isPartial, !isPartial else { return false }
+            let replacement = CharmHistoryEntry(id: offlineID, date: prior.date, text: text, engine: engine,
+                                                isPartial: false, isFavorite: prior.isFavorite, tags: prior.tags)
+            do { try save(replacement) } catch { return false }
+            entries[index] = replacement
+            return true
+        }
         let entry = CharmHistoryEntry(id: offlineID ?? UUID(), date: .now, text: text, engine: engine, isPartial: isPartial)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try save(entry)
         } catch {
-            if offlineID != nil { return false }
+            if offlineID != nil && !isPartial { return false }
             saveFailed = true
         }
         entries.insert(entry, at: 0)
@@ -68,6 +93,7 @@ final class CharmHistory: ObservableObject {
             if filter == .favorites && entry.isFavorite != true { return false }
             if filter == .partial && !entry.isPartial { return false }
             return term.isEmpty || entry.text.localizedStandardContains(term) || entry.engine.localizedStandardContains(term)
+                || entry.labels.contains { $0.localizedStandardContains(term) }
         }
     }
 
@@ -78,6 +104,18 @@ final class CharmHistory: ObservableObject {
     private func save(_ entry: CharmHistoryEntry) throws {
         try JSONEncoder().encode(entry).write(to: file(for: entry.id),
                                               options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func setTags(_ tags: String, for id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var entry = entries[index]
+        var seen = Set<String>()
+        entry.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        do {
+            try save(entry)
+            entries[index] = entry
+        } catch { editError = "Couldn’t save tags." }
     }
 
     func toggleFavorite(_ id: UUID) {
@@ -122,6 +160,56 @@ final class CharmHistory: ObservableObject {
 }
 
 #if os(iOS)
+import EventKit
+
+private struct TranscriptActions: View {
+    @ObservedObject var history: CharmHistory
+    let entry: CharmHistoryEntry
+    @State private var tags = ""
+    @State private var reminderStatus: String?
+    @State private var saving = false
+
+    var body: some View {
+        Text(entry.title).font(.title2.bold())
+        HStack {
+            TextField("Comma-separated tags", text: $tags)
+                .textFieldStyle(.roundedBorder)
+            Button("Save") { history.setTags(tags, for: entry.id) }
+                .disabled(tags == entry.labels.joined(separator: ", "))
+        }
+        .onAppear { tags = entry.labels.joined(separator: ", ") }
+        HStack {
+            ShareLink(item: entry.text, subject: Text(entry.title)) {
+                Label("Share to Notes", systemImage: "note.text")
+            }
+            Spacer()
+            Button("Add reminder", systemImage: "checklist") {
+                saving = true
+                Task { await addReminder() }
+            }.disabled(saving || reminderStatus == "Reminder saved.")
+        }.buttonStyle(.bordered)
+        if let reminderStatus { Text(reminderStatus).font(.footnote) }
+    }
+
+    @MainActor private func addReminder() async {
+        defer { saving = false }
+        let store = EKEventStore()
+        do {
+            guard try await store.requestFullAccessToReminders(),
+                  let calendar = store.defaultCalendarForNewReminders() else {
+                reminderStatus = "Allow Reminders access and choose a default list in Settings."
+                return
+            }
+            let reminder = EKReminder(eventStore: store)
+            reminder.calendar = calendar
+            reminder.title = entry.title
+            reminder.notes = entry.text
+            try store.save(reminder, commit: true)
+            reminderStatus = "Reminder saved."
+        } catch { reminderStatus = "Couldn’t add the reminder. Try again." }
+    }
+}
+
 struct CharmHistoryView: View {
     @ObservedObject var history: CharmHistory
 
@@ -144,6 +232,8 @@ struct CharmHistoryView: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 metadata(for: entry)
+                                TranscriptActions(history: history, entry: entry)
+                                Divider()
                                 Text(entry.text)
                                     .textSelection(.enabled)
                             }
@@ -157,7 +247,13 @@ struct CharmHistoryView: View {
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.text).lineLimit(2)
+                            Text(entry.title).font(.headline).lineLimit(2)
+                            if entry.title != entry.text {
+                                Text(entry.text).lineLimit(2).foregroundStyle(.secondary)
+                            }
+                            if !entry.labels.isEmpty {
+                                Text(entry.labels.joined(separator: " · ")).font(.subheadline).foregroundStyle(.tint)
+                            }
                             metadata(for: entry)
                         }
                     }
@@ -195,7 +291,7 @@ struct CharmHistoryView: View {
                 }
             }
             .navigationTitle(filter == .all ? "History" : filter.rawValue)
-            .searchable(text: $query, prompt: "Search transcripts or engines")
+            .searchable(text: $query, prompt: "Search text, tags or engines")
             .toolbar {
                 Menu {
                     Picker("Show", selection: $filter) {

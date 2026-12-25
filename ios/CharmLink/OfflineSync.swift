@@ -109,7 +109,7 @@ final class OfflineSync: ObservableObject {
             stop("Offline recordings are linked to another iPhone.", blocked: true)
         case 5, 7:
             guard let next = OfflineClip(data) else { stop("Invalid recording information."); return }
-            if voice.history.entries.contains(where: { $0.id == next.id }) {
+            if voice.history.entries.contains(where: { $0.id == next.id && !$0.isPartial }) {
                 // The previous acknowledgement may have been lost on disconnect.
                 acknowledge(next)
                 return
@@ -141,7 +141,7 @@ final class OfflineSync: ObservableObject {
             return
         }
         // A previous connection can finish transcription while this one downloads.
-        if voice.history.entries.contains(where: { $0.id == clip.id }) {
+        if voice.history.entries.contains(where: { $0.id == clip.id && !$0.isPartial }) {
             acknowledge(clip)
             return
         }

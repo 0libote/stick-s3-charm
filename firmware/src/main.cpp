@@ -28,7 +28,7 @@ constexpr char settingsId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A06";
 constexpr char firmwareUpdateId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A08";
 constexpr char displayInfoId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A09";
 constexpr char offlineId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A0A";
-constexpr uint8_t firmwareVersion[] = {1, 8, 3};
+constexpr uint8_t firmwareVersion[] = {1, 9, 0};
 enum TalkMode : uint8_t { PushToTalk, Toggle, Both };
 charm::DeviceSettings deviceSettings = charm::DeviceSettings::fromLegacy(PushToTalk, true);
 constexpr uint32_t noSettings = UINT32_MAX;
@@ -38,6 +38,7 @@ bool recordingStopped = false;
 bool buttonAvailable = false;
 charm::WakePress wakePress;
 charm::RecoveryBuffer recovery;
+uint8_t recoveryID[16];
 std::atomic<uint32_t> disconnects{0};
 uint32_t streamConnection = 0;
 uint32_t savedAt = 0;
@@ -49,6 +50,10 @@ uint32_t sleptSeconds = 0;
 bool advertiseAfterWake = false;
 bool standbyTest = false;
 bool batteryOnly = false;
+bool charging = false;
+using DotReply = std::array<char, 73>;
+DotReply pendingReply{}, dotReply{};
+uint32_t replyAt = 0;
 RTC_DATA_ATTR bool timedTest = false;
 RTC_DATA_ATTR uint32_t standbyCount = 0;
 constexpr gpio_num_t wakeButton = GPIO_NUM_11;
@@ -172,6 +177,9 @@ class ConnectionCallbacks : public BLEServerCallbacks {
             std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
             firmwareUpdate.disconnected();
             offline.disconnect();
+            std::lock_guard<std::mutex> replies(avatarMutex);
+            pendingReply = {};
+            dotReply = {};
         }
         restartAdvertising = true;
     }
@@ -180,6 +188,16 @@ class ConnectionCallbacks : public BLEServerCallbacks {
 class SettingsCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic *characteristic) override {
         const auto bytes = characteristic->getValue();
+        if (bytes.size() == 73 && uint8_t(bytes[0]) == 0xD1) {
+            DotReply reply{};
+            for (size_t i = 1; i < bytes.size(); ++i) {
+                if (bytes[i] < 32 || bytes[i] > 126) return;
+                reply[i - 1] = bytes[i];
+            }
+            std::lock_guard<std::mutex> lock(avatarMutex);
+            pendingReply = reply;
+            return;
+        }
         if (bytes.size() == pendingAvatar.size()) {
             charm::Avatar candidate{};
             memcpy(candidate.data(), bytes.data(), candidate.size());
@@ -206,6 +224,7 @@ int sampleBattery() {
     const bool validSource = M5.getBoard() == m5::board_t::board_M5StickS3
         && M5.Power.M5pm1.getPowerSource(&source);
     batteryOnly = validSource && source == m5::M5PM1_Class::battery;
+    charging = validSource && !batteryOnly && M5.Power.isCharging();
     batteryMv = M5.Power.getBatteryVoltage();
     rawBatteryPercent = charm::lipoPercent(batteryMv);
     if (rawBatteryPercent < 0) rawBatteryPercent = M5.Power.getBatteryLevel();
@@ -376,7 +395,19 @@ void updateAudio(uint32_t now) {
         audioState = AudioState::Recording;
         ++recordings;
         publishDeviceInfo();
-        if (!localRecording) announceAudio();
+        if (!localRecording) {
+            // A new app can start with the extended announcement. Legacy apps
+            // ignore it and start on the regular 16-byte announcement below.
+            if (recovery.available()) {
+                memcpy(recoveryID, "RCVR", 4);
+                esp_fill_random(recoveryID + 4, 12);
+                uint32_t info[8] = {clipGeneration, 0, 0, sampleRate};
+                memcpy(info + 4, recoveryID, sizeof(recoveryID));
+                clipInfoCharacteristic->setValue(reinterpret_cast<uint8_t *>(info), sizeof(info));
+                if (linked) clipInfoCharacteristic->notify();
+            }
+            announceAudio();
+        }
     }
     else if (released && audioState == AudioState::Recording) {
         recordingStopped = true;
@@ -465,7 +496,7 @@ void updateAudio(uint32_t now) {
     M5.Mic.end();
     micPending = 0;
     if (offline.recording) {
-        const bool saved = !interrupted && recovery.size() && offline.save(localClip, recovery.size(), true);
+        const bool saved = !interrupted && recovery.size() && offline.save(localClip, recovery.size(), recoveryID);
         offline.recording = latchedRecording = false;
         if (saved) savedAt = millis();
         else ++audioErrors;
@@ -574,18 +605,43 @@ void drawFace(uint32_t now, unsigned motionTime, bool woke) {
         hint = deviceSettings.talkMode == Toggle ? "TAP TO RECORD" :
             deviceSettings.talkMode == Both ? "TAP OR HOLD TO RECORD" : "HOLD TO RECORD";
     }
-    const auto pose = charm::avatarFrame(avatar, motionTime);
-    // Only the linked Ready screen has no transient label, progress or recording marker.
+    auto pose = charm::avatarFrame(avatar, motionTime);
+    const bool low = batteryOnly && batteryPercent >= 0 && batteryPercent <= 20;
+    if ((deviceSettings.flags & charm::animation) && appliedBrightness == deviceSettings.brightness) {
+        using charm::Reaction;
+        const bool synced = offline.acknowledgedAt && now - offline.acknowledgedAt < sentDisplayMs;
+        if (audioState == AudioState::Recording) pose.y += charm::reactionOffset(Reaction::Listening, now, motionTime);
+        else if ((active && accent == mint) || (!active && synced)) {
+            pose.y += charm::reactionOffset(Reaction::Success, now, motionTime);
+        } else if (!active) {
+            const auto reaction = low ? Reaction::LowBattery : charging ? Reaction::Charging : Reaction::Idle;
+            pose.y += charm::reactionOffset(reaction, now, motionTime);
+        }
+    }
+    const bool showReply = dotReply[0] && !active && phoneLinked;
+    if (!active && charging && phoneLinked) label = "Charging";
+    else if (!active && low && phoneLinked) label = "Low battery";
+    // Cache only stable screens. Saved counts and link changes must invalidate the frame.
+    static bool lastLinked, lastCharging, lastLow;
+    static unsigned lastCount;
+    static bool lastHealthy;
     static bool wasReady = false;
     static charm::Avatar lastPixels;
     static int lastX, lastY, lastBattery;
     static uint32_t lastSettings;
-    const bool ready = phoneLinked && !active && !recentTap;
+    const bool ready = !active && !recentTap && !showReply;
     if (ready && wasReady && !woke && lastBattery == batteryPercent &&
+        lastLinked == phoneLinked && lastCharging == charging && lastLow == low &&
+        lastCount == offline.count() && lastHealthy == offline.healthy &&
         lastSettings == deviceSettings.encode() && lastX == pose.x && lastY == pose.y &&
         lastPixels == pose.pixels) return;
     wasReady = ready;
     if (ready) {
+        lastLinked = phoneLinked;
+        lastCharging = charging;
+        lastLow = low;
+        lastCount = offline.count();
+        lastHealthy = offline.healthy;
         lastBattery = batteryPercent;
         lastSettings = deviceSettings.encode();
         lastX = pose.x;
@@ -650,6 +706,18 @@ void drawFace(uint32_t now, unsigned motionTime, bool woke) {
         frame.drawString("TO RECORD", 67, 220);
     } else {
         frame.drawString(hint, 67, 214);
+    }
+    if (showReply) {
+        frame.fillRoundRect(4, 136, 127, 99, 8, 0x1947);
+        frame.setTextColor(mint);
+        frame.drawString("DOT", 67, 150);
+        frame.setTextColor(0xFFFF);
+        frame.setTextDatum(middle_left);
+        for (int row = 0; row < 4; ++row) {
+            char line[19]{};
+            memcpy(line, dotReply.data() + 18 * row, 18);
+            frame.drawString(line, 13, 169 + 16 * row);
+        }
     }
     frame.pushSprite(0, 0);
 }
@@ -875,6 +943,12 @@ void loop() {
         {
             std::lock_guard<std::mutex> lock(avatarMutex);
             nextAvatar.swap(pendingAvatar);
+            if (pendingReply[0]) {
+                dotReply = pendingReply;
+                pendingReply = {};
+                replyAt = now;
+                settingsChanged = true;
+            }
         }
         if (nextAvatar[0] == charm::avatarCommand) {
             if (nextAvatar != avatar &&
@@ -894,6 +968,10 @@ void loop() {
         }
     }
 
+    if (dotReply[0] && (!linked || now - replyAt >= 12000 || buttonActivity)) {
+        dotReply = {};
+        settingsChanged = true;
+    }
     bool transferring = linked && offline.activity && now - offline.activity < transferIdleMs;
     {
         std::lock_guard<std::mutex> lock(clipMutex);
@@ -911,7 +989,7 @@ void loop() {
         }
     }
 
-    if (buttonActivity || settingsChanged || transferring || audioState != AudioState::Idle ||
+    if (dotReply[0] || buttonActivity || settingsChanged || transferring || audioState != AudioState::Idle ||
         now - audioStateSince < sentDisplayMs) {
         lastActivity = now;
     }
@@ -1011,7 +1089,8 @@ void loop() {
     static bool lastQuiet = false;
     const bool connected = linked.load();
     const bool changed = lastLink != connected || lastBattery != batteryPercent || lastQuiet != quiet;
-    const bool recent = now - audioStateSince < sentDisplayMs + 250 ||
+    const bool recent = (offline.acknowledgedAt && now - offline.acknowledgedAt < sentDisplayMs) ||
+        now - audioStateSince < sentDisplayMs + 250 ||
         (hasTapped && now - tappedAt < 1500);
     const uint32_t refreshMs = quiet && !recent ? 1000 : 250;
     if (brightness && now - panelWokeAt >= panelWakeMs &&
@@ -1026,5 +1105,6 @@ void loop() {
         wakePending = false;
     }
     updateLock.unlock();
-    delay(idle ? 20 : audioState == AudioState::Idle && !transferring ? 12 : 5);
+    // Allow longer idle sleeps on battery. Keep active button and audio polling fast.
+    delay(quiet && batteryOnly ? (idle ? 32 : 20) : idle ? 20 : quiet ? 12 : 5);
 }

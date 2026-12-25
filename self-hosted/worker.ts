@@ -4,7 +4,7 @@ import { authenticateDevice, boundedText, createPairing, enqueue, isTranscript, 
   maxTranscriptBodyBytes, randomToken, sameSecret, seconds, sha256, sweep, tokenFormat } from "./store";
 
 const scope = "charm.events";
-const bridgeVersion = "1.1.0";
+const bridgeVersion = "1.2.0";
 
 interface BridgeEnv extends Env {
   OWNER_KEY: string;
@@ -127,7 +127,7 @@ const defaultHandler = {
       return new Response("Unknown action.", { status: 400 });
     }
 
-    if (!["/device/pair", "/device/revoke", "/device/version", "/transcripts"].includes(pathname)) return json({ error: "not_found" }, 404);
+    if (!["/device/pair", "/device/revoke", "/device/version", "/device/result", "/transcripts"].includes(pathname)) return json({ error: "not_found" }, 404);
     if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     if (pathname === "/device/pair") {
       const data: unknown = JSON.parse(await boundedText(request, 1024));
@@ -139,6 +139,15 @@ const defaultHandler = {
     const device = await authenticateDevice(env.DB, request);
     if (!device) return json({ error: "device_unauthorized" }, 401);
     if (pathname === "/device/version") return json({ version: bridgeVersion });
+    if (pathname === "/device/result") {
+      const data: unknown = JSON.parse(await boundedText(request, 256));
+      if (!data || typeof data !== "object" || !("requestId" in data) || typeof data.requestId !== "string") {
+        return json({ error: "invalid_request" }, 400);
+      }
+      const row = await env.DB.prepare("SELECT state,reply FROM requests WHERE id=? AND device_id=? AND expires>?")
+        .bind(data.requestId.toLowerCase(), device.id, seconds()).first();
+      return row ? json(row) : json({ error: "unavailable" }, 404);
+    }
     if (pathname === "/device/revoke") {
       await revokeDevice(env.DB, device.id);
       return json({ revoked: true });

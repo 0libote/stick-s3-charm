@@ -39,8 +39,10 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
 
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  const migration = await readFile(new URL("../migrations/0001_bridge.sql", import.meta.url), "utf8");
-  await db.batch(migration.split(";").filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+  for (const name of ["0001_bridge", "0002_replies"]) {
+    const migration = await readFile(new URL("../migrations/" + name + ".sql", import.meta.url), "utf8");
+    await db.batch(migration.split(";").filter(sql => sql.trim()).map(sql => db.prepare(sql)));
+  }
   const fetch = (path, init) => mf.dispatchFetch(origin + path, { ...init, redirect: "manual" });
   const post = (path, data, token) => fetch(path, {
     method: "POST",
@@ -67,7 +69,7 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
   assert.equal((await post("/device/version", {})).status, 401);
   const version = await post("/device/version", {}, a.token);
   assert.equal(version.status, 200);
-  assert.deepEqual(await version.json(), { version: "1.1.0" });
+  assert.deepEqual(await version.json(), { version: "1.2.0" });
   const b = await phone();
   const request = { requestId: randomUUID(), text: "Synthetic Charm test. ".repeat(4000).slice(0, 64000).trim() };
   const oversized = { requestId: randomUUID(), text: "é".repeat(32769) };
@@ -156,6 +158,21 @@ test("private phone pairing, real OAuth library, queued retries, and signed synt
   const delivered = await untilAttempts(2);
   assert.equal(delivered.state, "delivered");
   assert.equal(delivered.transcript, null);
+  assert.ok((await rpc("tools/list")).result.tools.some(tool => tool.name === "charm_reply"));
+  const result = token => post("/device/result", { requestId: request.requestId }, token);
+  const reply = text => rpc("tools/call", { name: "charm_reply", arguments: { requestId: request.requestId, text } });
+  assert.equal((await result()).status, 401);
+  assert.equal((await result(b.token)).status, 404);
+  assert.equal((await reply("x".repeat(73))).error.code, -32602);
+  assert.equal((await reply("hello\nworld")).error.code, -32602);
+  assert.equal((await reply("All done")).result.isError, false);
+  assert.equal((await reply("All done")).result.isError, false);
+  assert.equal((await reply("Replacement")).result.isError, true);
+  assert.deepEqual(await (await result(a.token)).json(), { state: "delivered", reply: "All done" });
+  assert.equal((await result(b.token)).status, 404);
+  await db.prepare("UPDATE requests SET expires=0 WHERE id=?").bind(request.requestId).run();
+  assert.equal((await result(a.token)).status, 404);
+  assert.equal((await reply("All done")).result.isError, true);
   assert.equal(signed.length, 2);
   assert.equal(signed[0].eventId, signed[1].eventId);
   assert.equal(signed[1].data.text, request.text);

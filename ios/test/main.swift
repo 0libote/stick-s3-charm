@@ -102,6 +102,31 @@ func testHistory() throws {
 }
 try testHistory()
 
+func testReconciledHistory() {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = CharmHistory(directory: directory)
+    let id = UUID()
+    precondition(history.append("Buy coffee", engine: "Apple Speech", isPartial: true, offlineID: id))
+    precondition(history.matching("shopping", filter: .partial).count == 1)
+    let original = history.entries[0]
+    history.toggleFavorite(id)
+    history.setTags(" Home, home, Weekend ", for: id)
+    history.append("Buy coffee", engine: "Apple Speech", isPartial: true)
+    let reopened = CharmHistory(directory: directory)
+    precondition(!reopened.append(" ", engine: "Apple Speech", offlineID: id, recovered: true))
+    precondition(!reopened.append("Unrelated", engine: "Apple Speech", offlineID: id))
+    precondition(reopened.append("Buy coffee tomorrow. Call Sam.", engine: "Apple Speech", offlineID: id, recovered: true))
+    precondition(!reopened.append("Duplicate", engine: "Voz", offlineID: id, recovered: true))
+    let saved = CharmHistory(directory: directory)
+    precondition(saved.entries.count == 2 && saved.matching("", filter: .partial).count == 1)
+    let result = saved.matching("weekend", filter: .favorites)
+    precondition(result.count == 1 && result[0].id == id && result[0].date == original.date)
+    precondition(result[0].labels == ["Home", "Weekend"] && !result[0].isPartial)
+    precondition(result[0].title == "Buy coffee tomorrow" && result[0].text.hasSuffix("Call Sam."))
+}
+testReconciledHistory()
+
 func testStreamRecovery() {
     let stream = VoiceTransfer(generation: 7, length: 0, complete: false)
     func packet(_ index: UInt8, generation: UInt8 = 7) -> Data {

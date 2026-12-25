@@ -20,7 +20,7 @@ You’ll need an [M5Stack StickS3](https://docs.m5stack.com/en/core/StickS3), a 
 > [!IMPORTANT]
 > This build of Charm Link requires **Stick firmware 1.8.0 or later**. If you’re upgrading, sync pending clips with your existing app first, then update the Stick over USB before installing Charm Link.
 >
-> Uploading replaces the app on the Stick. If you plan to publish Bluetooth updates, [set up signing](docs/development.md#publishing-bluetooth-firmware-updates) before building the firmware.
+> Firmware 1.9.0 enables automatic partial replacement, avatar reactions and optional Dot replies on the Stick. Uploading replaces the app on the Stick. If you plan to publish Bluetooth updates, [set up signing](docs/development.md#publishing-bluetooth-firmware-updates) before building the firmware.
 
 From the repository root, install PlatformIO and build the firmware.
 

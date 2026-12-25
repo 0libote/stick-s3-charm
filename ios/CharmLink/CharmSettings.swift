@@ -6,7 +6,7 @@ private struct CharmVersions: Decodable {
     let bridge: Version
     var firmwareOTA: Version? = nil
 
-    static let bundled = Self(app: Version("1.3.0")!, firmware: Version("1.3.0")!, bridge: Version("1.1.0")!)
+    static let bundled = Self(app: Version("1.4.0")!, firmware: Version("1.9.0")!, bridge: Version("1.2.0")!)
     static let source = URL(string: "https://raw.githubusercontent.com/0libote/stick-s3-charm/main/versions.json")!
 }
 
@@ -25,6 +25,7 @@ final class CharmDiagnostics: ObservableObject {
         case transcriptionFailed = "On-device transcription failed"
         case bridgeQueued = "Bridge queued transcript"
         case bridgeAccepted = "ChatGPT accepted bridge callback"
+        case bridgeReply = "Dot reply received"
         case bridgeFailed = "Bridge delivery failed"
         case bridgeRetry = "Bridge delivery retry scheduled"
         case bridgeChecked = "Bridge version read"
@@ -40,8 +41,20 @@ final class CharmDiagnostics: ObservableObject {
     @Published private var entries = (UserDefaults.standard.data(forKey: key)
         .flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []).suffix(100)
 
-    func record(_ stage: Stage) {
-        entries.append(Entry(date: .now, stage: stage.rawValue))
+    func record(_ stage: Stage) { append(stage.rawValue) }
+
+    func recordBattery(_ report: BatteryDiagnostics) {
+        guard let start = report.start, let end = report.end else { return }
+        let summary = "Battery \(report.active ? "active" : "ended") \(start)% → \(end)%, awake \(report.awake)s, asleep \(report.asleep)s"
+        if let prior = entries.last(where: { $0.stage.hasPrefix("Battery ") }) {
+            if prior.stage == summary { return }
+            if report.active && prior.stage.hasPrefix("Battery active") && Date.now.timeIntervalSince(prior.date) < 1800 { return }
+        }
+        append(summary)
+    }
+
+    private func append(_ message: String) {
+        entries.append(Entry(date: .now, stage: message))
         entries = entries.suffix(100)
         UserDefaults.standard.set(try? JSONEncoder().encode(Array(entries)), forKey: Self.key)
     }
@@ -163,7 +176,7 @@ struct CharmSettingsView: View {
                     if let available = latest.firmwareOTA, available == latest.firmware,
                        let installed = charm.deviceInfo?.version, installed < available {
                         if charm.firmwareUpdateAvailable {
-                            Button("Install firmware \(available)") { charm.installFirmware(available) }
+                            Button("Install firmware \(available.description)") { charm.installFirmware(available) }
                                 .disabled(charm.updatingFirmware || charm.applyingSettings)
                         } else if charm.connected {
                             Text("Install OTA-capable firmware over USB to enable Bluetooth updates.")
@@ -205,7 +218,7 @@ struct CharmSettingsView: View {
                         ShareLink(item: diagnosticReport) { Label("Share diagnostics", systemImage: "square.and.arrow.up") }
                         Button("Clear event log", role: .destructive) { diagnostics.clear() }
                     }
-                    Text("Logs contain timestamps and event stages. Audio, transcripts, and credentials are excluded.")
+                    Text("Logs contain timestamps, event stages and battery session readings. Audio, transcripts, and credentials are excluded.")
                         .foregroundStyle(.secondary)
                 }
             }

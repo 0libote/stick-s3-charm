@@ -42,14 +42,16 @@ A tap only wakes the Stick. With offline recording off, tap and wait for Bluetoo
 With offline recording enabled and a free slot, the Stick keeps a temporary copy of live audio in memory.
 
 - **Disconnected within 30 seconds?** If **Local** appears, keep speaking. The 30 seconds include audio already streamed. Finish as usual and wait for **Saved** before powering off.
-- **Reconnected?** The recovered transcript may appear beside a partial preview in History.
+- **Reconnected?** With Charm Link 1.4.0 and firmware 1.9.0, a recovered clip replaces its matching partial entry after a successful save. It keeps the original date, favourite and custom tags. Older recordings without a shared ID may appear separately.
 - **No free slot, offline mode off, storage unavailable or over 30 seconds?** Only a partial transcript may survive. Power loss before a save finishes can also lose the clip.
 
 Recovered live clips and comparison tests stay out of automatic Dot delivery. Ordinary offline clips and wake recordings follow your delivery setting.
 
 ## Transcript history
 
-History stores text only. Search by words or transcription engine, or open **History options** to filter by favourites or partial transcripts.
+History stores transcripts and their metadata on the phone. The first sentence supplies a short title. English keywords suggest tags such as Shopping and Reminder. Open an entry to edit its comma-separated tags, share through the Notes action in the share sheet, or add an undated reminder to your default list. The first reminder requires Reminders permission.
+
+Search by words, tag or transcription engine, or open **History options** to filter by favourites or partial transcripts.
 
 | Action | Gesture |
 | --- | --- |

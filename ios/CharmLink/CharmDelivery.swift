@@ -19,6 +19,7 @@ final class CharmDelivery: ObservableObject {
 
     private struct DeliveryReply: Decodable {
         let state: String
+        let reply: String?
     }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
@@ -33,6 +34,11 @@ final class CharmDelivery: ObservableObject {
     @Published private(set) var status: String?
     @Published private(set) var enabled = false
     @Published private(set) var busy = false
+    @Published private(set) var answer: String?
+    @Published private(set) var waitingForReply = false
+    var showOnStick: ((String) -> Void)?
+    private var replyTask: Task<Void, Never>?
+    private static let pendingKey = "CharmPendingReply"
     private var device: Device?
     private var outbox: [Request] = []
     private var delivery: Task<Void, Never>?
@@ -55,6 +61,7 @@ final class CharmDelivery: ObservableObject {
 
     func resume() {
         if device == nil { loadDevice() }
+        if replyTask == nil { checkReply() }
         startDelivery()
     }
 
@@ -81,10 +88,67 @@ final class CharmDelivery: ObservableObject {
             status = "Automatic transcript delivery is on."
             startDelivery()
         } else {
+            clearReply()
             delivery?.cancel()
             outbox.removeAll()
             try? saveOutbox()
             status = "Delivery paused. New transcripts stay on this iPhone."
+        }
+    }
+
+    private func clearReply() {
+        replyTask?.cancel()
+        replyTask = nil
+        waitingForReply = false
+        answer = nil
+        UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+    }
+
+    // Keep just the latest request ID across launches. Never resubmit text to check delivery.
+    func refreshReply() {
+        replyTask?.cancel()
+        replyTask = nil
+        checkReply()
+    }
+
+    private func checkReply() {
+        guard enabled, let device, replyTask == nil,
+              let id = UserDefaults.standard.string(forKey: Self.pendingKey) else { return }
+        waitingForReply = true
+        replyTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.replyTask = nil } }
+            var accepted = false
+            for delay in [1, 2, 4, 8, 15, 30, 60] {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, self.enabled, !Task.isCancelled else { return }
+                guard let (data, response) = try? await self.call(device.url, path: "device/result",
+                    body: ["requestId": id], token: device.token), !Task.isCancelled else { continue }
+                if [401, 403, 404].contains(response.statusCode) {
+                    self.clearReply()
+                    return
+                }
+                guard response.statusCode == 200,
+                      let result = try? JSONDecoder().decode(DeliveryReply.self, from: data) else { continue }
+                if result.state == "failed" {
+                    self.clearReply()
+                    self.status = "The bridge couldn’t deliver this transcript."
+                    self.diagnostics.record(.bridgeFailed)
+                    return
+                }
+                guard result.state == "delivered" else { continue }
+                if !accepted {
+                    self.diagnostics.record(.bridgeAccepted)
+                    self.status = "ChatGPT accepted the transcript."
+                    accepted = true
+                }
+                guard let reply = result.reply, !reply.isEmpty, reply.utf8.count <= 72,
+                      reply.utf8.allSatisfy({ (32...126).contains($0) }) else { continue }
+                self.clearReply()
+                self.answer = reply
+                self.diagnostics.record(.bridgeReply)
+                if UserDefaults.standard.bool(forKey: "CharmDisplayReplies") { self.showOnStick?(reply) }
+                return
+            }
         }
     }
 
@@ -209,6 +273,7 @@ final class CharmDelivery: ObservableObject {
             status = "Couldn’t save the outgoing transcript."
             return
         }
+        clearReply()
         status = requests.count == 1 ? "Queued on this iPhone." : "Queued \(requests.count) transcript parts on this iPhone."
         startDelivery()
     }
@@ -282,6 +347,10 @@ final class CharmDelivery: ObservableObject {
                     }
                     outbox.removeFirst()
                     try? saveOutbox()
+                    if outbox.isEmpty && reply.state != "failed" {
+                        UserDefaults.standard.set(first.requestId.uuidString, forKey: Self.pendingKey)
+                        checkReply()
+                    }
                     continue
                 }
                 if response.statusCode < 500 && response.statusCode != 429 {
@@ -342,6 +411,7 @@ final class CharmDelivery: ObservableObject {
 
 struct CharmDeliverySettings: View {
     @ObservedObject var delivery: CharmDelivery
+    @AppStorage("CharmDisplayReplies") private var displayReplies = false
     @State private var url = ""
     @State private var code = ""
 
@@ -355,6 +425,10 @@ struct CharmDeliverySettings: View {
                     ))
                     Text("When enabled, completed transcripts go to your bridge. Recordings stay on the phone.")
                         .foregroundStyle(.secondary)
+                    Toggle("Show Dot replies on Stick", isOn: $displayReplies)
+                        .disabled(!delivery.enabled)
+                    Text("Anyone nearby can see replies for 12 seconds on a connected Stick with firmware 1.9.0 or later.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     LabeledContent("Device ID", value: id).textSelection(.enabled)
                     Button("Revoke this phone", role: .destructive) { Task { await delivery.revoke() } }
                         .disabled(delivery.busy)
@@ -383,6 +457,12 @@ struct CharmDeliveryStatus: View {
     @ObservedObject var delivery: CharmDelivery
 
     var body: some View {
+        if let answer = delivery.answer {
+            Label("Dot", systemImage: "bubble.left").font(.headline)
+            Text(answer).textSelection(.enabled)
+        } else if delivery.waitingForReply {
+            Button("Check for a Dot reply") { delivery.refreshReply() }
+        }
         if let status = delivery.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
     }
 }

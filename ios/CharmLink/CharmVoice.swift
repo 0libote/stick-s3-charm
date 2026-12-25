@@ -65,8 +65,11 @@ final class CharmVoice: ObservableObject {
         #endif
     }
 
-    func beginLive() {
+    private var liveRecoveryID: UUID?
+
+    func beginLive(recoveryID: UUID? = nil) {
         cancel()
+        liveRecoveryID = recoveryID
         deliverRecording = true
         #if canImport(Voz)
         if testArmed || preparingTest {
@@ -207,7 +210,7 @@ final class CharmVoice: ObservableObject {
 
     private func preserveInterruptedLive() {
         if liveID != nil, let transcript {
-            history.append(transcript, engine: liveEngine, isPartial: true)
+            history.append(transcript, engine: liveEngine, isPartial: true, offlineID: liveRecoveryID)
         }
         interruptLive()
     }
@@ -524,7 +527,7 @@ final class CharmVoice: ObservableObject {
     }
 
     private func completeClip(_ text: String, engine: String) {
-        let saved = history.append(text, engine: engine, offlineID: offlineID)
+        let saved = history.append(text, engine: engine, offlineID: offlineID, recovered: !deliverRecording)
         let recognized = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         transcript = recognized ? text : nil
         status = recognized ? "Voice transcript · \(engine)" : "No speech recognized · \(engine)"

@@ -23,9 +23,10 @@ public:
     bool full() const { return queue.size() >= OfflineQueue::capacity; }
     unsigned count() const { return queue.size(); }
     uint32_t activity = 0;
+    uint32_t acknowledgedAt = 0;
 
     // Called only after the microphone has drained. Compress in place in PSRAM.
-    bool save(int16_t *samples, size_t n, bool recovered = false) {
+    bool save(int16_t *samples, size_t n, const uint8_t *recoveryID = nullptr) {
         auto *bytes = reinterpret_cast<uint8_t *>(samples);
         ImaAdpcm encoder;
         for (size_t i = 0; i + 1 < n; i += 2) {
@@ -33,10 +34,8 @@ public:
             bytes[i / 2] = low | (encoder.encode(samples[i + 1]) << 4);
         }
         OfflineQueue::Header item{};
-        esp_fill_random(item.id, sizeof(item.id));
-        // Reserve a namespace in the opaque ID, retaining 96 random bits and
-        // the existing on-disk layout across firmware upgrades.
-        if (recovered) memcpy(item.id, "RCVR", 4);
+        if (recoveryID) memcpy(item.id, recoveryID, sizeof(item.id));
+        else esp_fill_random(item.id, sizeof(item.id));
         item.length = n / 2;
         return mbedtls_sha256_ret(bytes, item.length, item.digest, 0) == 0 && queue.save(item, bytes);
     }
@@ -102,6 +101,7 @@ private:
             return;
         }
         if (op == 4 && (command.size() != 33 || !queue.acknowledge(data + 17))) return;
+        if (op == 4) acknowledgedAt = millis();
         const auto *head = queue.first();
         if (!head) { reply[0] = Empty; return; }
         // Older apps must not auto-deliver interrupted comparison recordings.

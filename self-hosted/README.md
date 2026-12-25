@@ -4,7 +4,7 @@ The bridge delivers transcripts from one owner's paired iPhone to one subscribed
 
 ## 1. Deploy in your own Cloudflare account
 
-**Upgrading an existing bridge** — Change only the `main` entry in `wrangler.local.jsonc` to `worker.ts`. From this directory, run `npm ci`, `npm test`, then `npx wrangler deploy --config wrangler.local.jsonc --keep-vars`. Skip the initial setup below and keep your existing resources and owner key.
+**Upgrading an existing bridge** — Change only the `main` entry in `wrangler.local.jsonc` to `worker.ts`. From this directory, run `npm ci`, `npm test`, `npx wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc`, then `npx wrangler deploy --config wrangler.local.jsonc --keep-vars`. Skip the initial setup below and keep your existing resources and owner key.
 
 1. From this directory run `npm ci` and `npm test`. Run `npx wrangler login` if needed, then use `npx wrangler whoami` to verify your account. Enable its workers.dev subdomain in the Cloudflare dashboard if needed. Use the Workers Free plan and the default HTTPS hostname.
 2. Check that the Worker name is unused. In that same account, create a D1 database named `charm-link-owner-beta` and a Workers KV namespace named `charm-link-owner-beta-oauth`. Note the account ID, database ID, namespace ID and the workers.dev subdomain label. Each owner uses their own account and resources.
@@ -26,6 +26,14 @@ The bridge delivers transcripts from one owner's paired iPhone to one subscribed
 2. Complete the OAuth approval by entering your owner key on your exact Worker hostname. In the desired Dot, check that `charm_bridge_status` responds and request an ongoing subscription to `voice_request.created`. Ask the Dot to acknowledge the next benign test in that conversation. Confirm that a task is visible and the status tool reports an active subscription. [MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 3. On your Worker's `/owner` page, enter your owner key and a short typed phrase such as “Charm connection test.” Choose **Send typed test to the subscribed Dot** once. The page reports HTTP acceptance by ChatGPT's callback. Check separately for the Dot's visible acknowledgement. If subscription fails, match the attempt time against the Worker stages. `callback_verification_failed` indicates verification failed on the Worker. `subscribe_completed` followed by `unsubscribe_completed` establishes that the bridge saved and then removed the subscription. Use the corresponding ChatGPT task outcome to investigate why.
 4. Pair your Stick over Bluetooth in Charm Link. On the bridge's `/owner` page, create a one-time phone pairing code. In Charm Link's **Private Dot bridge** settings, enter the Worker base URL and pairing code, pair the phone, then turn on automatic delivery. Hold the blue button for one benign spoken test. Check the phone transcript and the Dot acknowledgement. Repeat with the phone locked when the owner is present.
+
+## Return a reply to Charm
+
+Bridge 1.2.0 adds the OAuth tool `charm_reply`. Refresh the custom app's tools if only `charm_bridge_status` appears. Ask the subscribed Dot to call `charm_reply` for each phone event with its `requestId` and a short, non-sensitive `text` answer of up to 72 printable ASCII characters. The owner page's typed checks cannot receive replies.
+
+Charm Link 1.4.0 checks the latest submitted request for two minutes while running. Reopen the Charm tab or tap **Check for a Dot reply** to check again. For multipart transcripts only the last part is checked. A reply stays available to the submitting phone until one hour after submission. The scheduled cleanup clears expired replies. Revoking a phone also clears its replies.
+
+To mirror replies on firmware 1.9.0, turn on **Settings → Private Dot bridge → Pairing and delivery → Show Dot replies on Stick**. Keep the Stick connected. The display clears after 12 seconds or on a button press. A busy or disconnected Stick may miss a reply. The phone still shows it.
 
 ## Delivery and controls
 

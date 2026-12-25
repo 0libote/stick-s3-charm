@@ -76,6 +76,7 @@ export async function authenticateDevice(db: D1Database, request: Request) {
 export async function revokeDevice(db: D1Database, id: string) {
   await db.batch([
     db.prepare("DELETE FROM devices WHERE id=?").bind(id),
+    db.prepare("UPDATE requests SET reply=NULL WHERE device_id=?").bind(id),
     db.prepare("UPDATE requests SET state='failed', transcript=NULL, lease=NULL WHERE device_id=? AND state='queued'").bind(id),
   ]);
 }
@@ -122,6 +123,7 @@ export async function sweep(db: D1Database) {
     db.prepare("DELETE FROM pairing_codes WHERE expires<=?").bind(now),
     db.prepare("DELETE FROM subscription WHERE expiry<=?").bind(now),
     db.prepare("UPDATE requests SET state='failed',transcript=NULL,lease=NULL WHERE state='queued' AND expires<=?").bind(now),
+    db.prepare("UPDATE requests SET reply=NULL WHERE expires<=? AND reply IS NOT NULL").bind(now),
     db.prepare("DELETE FROM requests WHERE created<=?").bind(now - 172800),
   ]);
 }

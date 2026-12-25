@@ -3,7 +3,7 @@ import { boundedText, eventName, owner as soleOwner, seconds } from "./store";
 const encoder = new TextEncoder();
 const eventDefinition = {
   name: eventName,
-  description: "A text transcript from the owner's Stick S3 Charm.",
+  description: "A transcript from the owner's Stick S3 Charm. Use charm_reply with this requestId to return a short answer.",
   delivery: ["webhook"],
   inputSchema: { type: "object", additionalProperties: false },
   payloadSchema: {
@@ -209,11 +209,34 @@ export async function handleMCP(request: Request, db: D1Database, owner: string)
     case "ping":
       return result(id, {});
     case "tools/list":
-      return result(id, { tools: [{ name: "charm_bridge_status", description: "Check whether a Dot has subscribed to Charm voice requests.",
+      return result(id, { tools: [{
+        name: "charm_reply",
+        description: "Return one short, non-sensitive answer to a delivered Charm voice request. It may appear on a public display.",
+        securitySchemes: [{ type: "oauth2", scopes: ["charm.events"] }],
+        inputSchema: { type: "object", properties: { requestId: { type: "string" },
+          text: { type: "string", minLength: 1, maxLength: 72, pattern: "^[ -~]+$" } },
+          required: ["requestId", "text"], additionalProperties: false },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
+      }, { name: "charm_bridge_status", description: "Check whether a Dot has subscribed to Charm voice requests.",
         securitySchemes: [{ type: "oauth2", scopes: ["charm.events"] }],
         inputSchema: { type: "object", additionalProperties: false },
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true } }] });
     case "tools/call":
+      if (params.name === "charm_reply") {
+        const args = params.arguments;
+        if (!isRecord(args) || typeof args.requestId !== "string" || typeof args.text !== "string" ||
+            !args.text.trim() || !/^[ -~]{1,72}$/.test(args.text) || Object.keys(args).length !== 2) {
+          return failure(id, -32602, "Use 1 to 72 printable ASCII characters");
+        }
+        const text = args.text.trim();
+        const saved = await db.prepare(`UPDATE requests SET reply=? WHERE id=? AND state='delivered'
+          AND expires>? AND device_id!='owner-smoke' AND (reply IS NULL OR reply=?)
+          AND EXISTS (SELECT 1 FROM devices WHERE devices.id=requests.device_id)
+          AND subscription_id IN (SELECT id FROM subscription WHERE owner=? AND expiry>?)`)
+          .bind(text, args.requestId.toLowerCase(), seconds(), text, owner, seconds()).run();
+        return result(id, { isError: !saved.meta.changes, content: [{ type: "text",
+          text: saved.meta.changes ? "Reply ready for the phone." : "Request unavailable or already answered." }] });
+      }
       if (params.name !== "charm_bridge_status") return failure(id, -32602, "Unknown tool");
       return result(id, { content: [{ type: "text", text: await currentSubscription(db, owner)
         ? "A Charm voice subscription is active." : "No Charm voice subscription is active." }] });

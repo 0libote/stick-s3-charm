@@ -105,6 +105,16 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
         if rememberedID != nil { connect() }
     }
 
+    func displayReply(_ text: String) {
+        guard connected, !updatingFirmware, let info = deviceInfo, info.version >= Version(components: [1, 9, 0]),
+              let peripheral, let settingsControl, expectedSettings == nil, pendingAvatarChecksum == nil,
+              peripheral.maximumWriteValueLength(for: .withResponse) >= 73 else { return }
+        var packet = Data([0xD1])
+        packet.append(contentsOf: text.utf8.prefix(72))
+        packet.append(Data(repeating: 32, count: 73 - packet.count))
+        peripheral.writeValue(packet, for: settingsControl, type: .withResponse)
+    }
+
     func connect() {
         wantsConnection = true
         connecting = true
@@ -496,6 +506,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             }
             batteryReadFailed = false
             batteryReport = report
+            diagnostics.recordBattery(report)
             return
         }
         if characteristic.uuid == OfflineSync.uuid {
@@ -731,7 +742,7 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
     }
 
     private func startTransfer(_ info: Data) {
-        guard let clipData, info.count == 16 else { return }
+        guard let clipData, info.count == 16 || info.count == 32 else { return }
         func field(_ offset: Int) -> UInt32 {
             info.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
@@ -754,7 +765,9 @@ final class CharmConnection: NSObject, ObservableObject, CBCentralManagerDelegat
             diagnostics.record(.audioStarted)
             transfer = VoiceTransfer(generation: generation, length: length, complete: state == 1)
             lastStreamGeneration = generation
-            voice.beginLive()
+            let recoveryID = info.count == 32 && info[16..<20].elementsEqual("RCVR".utf8)
+                ? UUID(uuid: info.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: uuid_t.self) }) : nil
+            voice.beginLive(recoveryID: recoveryID)
         }
         advanceTransfer(clipData)
     }
@@ -908,7 +921,11 @@ private struct CharmLinkView: View {
             .navigationTitle("Charm Link")
         }
         .onChange(of: scenePhase, initial: true) {
-            if scenePhase == .active { charm.voice.delivery.resume() }
+            if scenePhase == .active {
+                let connection = charm
+                charm.voice.delivery.showOnStick = { [weak connection] in connection?.displayReply($0) }
+                charm.voice.delivery.resume()
+            }
         }
     }
 }

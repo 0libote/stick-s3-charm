@@ -43,8 +43,12 @@ Record two distinct phrases with Bluetooth off. Reboot after both saves and chec
 Enable offline recording and repeat the following on battery.
 
 1. Tap to wake in Toggle mode. Verify no clip starts. Let the Stick sleep again, then hold through wake, say a numbered phrase after **Local** appears and release. Check for one synced transcript, including when the phone reconnects mid-phrase.
-2. Start a live clip, speak a number, disable Bluetooth on the phone, wait for **Local**, then speak a second number and release. Reconnect and verify both numbers in one recovered transcript and no automatic delivery. Interrupt sync once and check for a single completed entry after retry.
+2. Start a live clip, speak a number, disable Bluetooth on the phone, wait for **Local**, then speak a second number and release. Reconnect and verify both numbers in one recovered transcript and no automatic delivery. Favourite and tag the partial before reconnecting. Interrupt sync once and check for a single completed entry after retry with its original date, favourite and tags. Repeat with a second partial containing the same words and check that only the matching clip changes.
 3. Repeat near the 30-second limit and with a full queue. Verify an uninterrupted live stream can exceed 30 seconds and that disconnecting after that point never queues a truncated recording. With a pending clip and a 15-second screen timeout, verify standby waits at least a minute unless auto power off intervenes.
+
+### Avatar and reply checks
+
+Enable animation. Look for gentle idle motion, a lift while charging, a lower pose at 20% on battery, movement while listening and a hop after transfer. Repeat with animation off. Check that unplugging restores the recording hint and that a full offline queue stays visible. For replies, follow the [private bridge test](../self-hosted/README.md#return-a-reply-to-charm) and confirm that mirroring is off until explicitly enabled.
 
 ### Battery standby
 
