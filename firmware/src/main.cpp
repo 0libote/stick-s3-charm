@@ -18,6 +18,7 @@
 #include "firmware_update.h"
 #include <Preferences.h>
 #include "offline_audio.h"
+#include "connected_sleep.h"
 
 namespace {
 constexpr char serviceId[] = "F6913070-39B1-4FA6-BDAC-160DEEDD2A01";
@@ -81,13 +82,19 @@ constexpr uint16_t fastAdvMax = 0xC8;    // 125 ms
 constexpr uint16_t slowAdvMin = 0x640;  // 1000 ms
 constexpr uint16_t slowAdvMax = 0x7D0;  // 1250 ms
 constexpr uint16_t idleConnMin = 120;   // 150 ms in 1.25 ms units
-constexpr uint16_t idleConnMax = 160;   // 200 ms
+constexpr uint16_t idleConnMax = 156;   // 195 ms
 constexpr uint16_t idleConnLatency = 9; // radio may skip events up to a 2 s budget
 constexpr uint16_t streamConnMin = 24;  // 30 ms
 constexpr uint16_t streamConnMax = 40;  // 50 ms
-constexpr uint16_t connTimeout = 500;   // 5 s in 10 ms units
+constexpr uint16_t connTimeout = 500;   // 5 s in 10 ms units for streaming
+constexpr uint16_t idleConnTimeout = 600; // 6 s
+// Apple QA1931 requires the timeout to exceed three worst-case event gaps.
+// One supervision timeout unit spans eight connection interval units.
+constexpr unsigned idleGap = idleConnMax * (idleConnLatency + 1);
+static_assert(idleGap <= 1600 && 3 * idleGap < 8 * idleConnTimeout && idleConnTimeout <= 600,
+              "Idle BLE timing exceeds iPhone limits");
 esp_bd_addr_t peerAddress{};
-bool havePeer = false;
+int requestedConnMode = -1;
 bool btSleep = false;
 std::atomic<bool> linked{false};
 std::atomic<bool> restartAdvertising{false};
@@ -162,17 +169,16 @@ class FirmwareUpdateCallbacks : public BLECharacteristicCallbacks {
 FirmwareUpdateCallbacks firmwareUpdateCallbacks;
 
 class ConnectionCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer *) override { linked = true; }
-
     void onConnect(BLEServer *, esp_ble_gatts_cb_param_t *param) override {
+        std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
         memcpy(peerAddress, param->connect.remote_bda, sizeof(peerAddress));
-        havePeer = true;
+        requestedConnMode = -1;
+        linked = true;
     }
 
     void onDisconnect(BLEServer *) override {
         ++disconnects;
         linked = false;
-        havePeer = false;
         {
             std::lock_guard<std::mutex> lock(firmwareUpdateMutex);
             firmwareUpdate.disconnected();
@@ -305,9 +311,12 @@ void updateUsb() {
     if (Serial.available()) {
         const int command = Serial.read();
         if (command == 'I') {
+            esp_gap_conn_params_t params{};
+            if (linked && esp_ble_get_current_conn_params(peerAddress, &params) != ESP_OK) params = {};
             Serial.printf("CHARM INFO %u.%u.%u talk=%u brightness=%u timeout=%u flags=%u "
                           "backlight=%d led_output=%d battery=%d linked=%u raw_battery=%d cpu_mhz=%u "
-                          "bt_sleep=%u/%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d sleep_s=%u sleep_mv=%d wake_mv=%d\n",
+                          "bt_sleep=%u/%u chip_c=%.1f shutdown=%u avatar_crc=%04x ble_audio_hz=%u recordings=%u audio_errors=%u battery_only=%u standby=%u sleeps=%u wake=%u mv=%d sleep_s=%u sleep_mv=%d wake_mv=%d "
+                          "interval_us=%u latency=%u supervision_ms=%u\n",
                 firmwareVersion[0], firmwareVersion[1], firmwareVersion[2], deviceSettings.talkMode,
                 deviceSettings.brightness, deviceSettings.timeout, deviceSettings.flags,
                 appliedBrightness, appliedLedState, batteryPercent, static_cast<unsigned>(linked.load()),
@@ -319,7 +328,14 @@ void updateUsb() {
                 static_cast<unsigned>(recordings), static_cast<unsigned>(audioErrors),
                 unsigned(batteryOnly), unsigned(!deviceSettings.keepConnected && deviceSettings.timeout),
                 unsigned(standbyCount), unsigned(esp_sleep_get_wakeup_cause()), int(M5.Power.getBatteryVoltage()),
-                unsigned(sleptSeconds), sleepVoltage, wakeVoltage);
+                unsigned(sleptSeconds), sleepVoltage, wakeVoltage,
+                params.interval * 1250U, unsigned(params.latency), params.timeout * 10U);
+#ifdef CHARM_CONNECTED_SLEEP
+        } else if (command == 'T' && !batteryOnly && appliedBrightness == 0) {
+            connectedSleep::testStart = millis();
+        } else if (command == 'P') {
+            connectedSleep::report();
+#endif
         } else if (command == 'B') {
             batterySession.advance(millis());
             const auto& session = batterySession;
@@ -372,7 +388,9 @@ void updateAudio(uint32_t now) {
         audioStateSince = now;
         savedAt = 0;
         localClipSamples = 0;
+#ifndef CHARM_CONNECTED_SLEEP
         if (getCpuFrequencyMhz() != 160) setCpuFrequencyMhz(160);
+#endif
         if ((disconnected && (!offline.healthy || offline.full() || !localClip)) || !M5.Mic.begin()) {
             audioState = AudioState::Error;
             ++audioErrors;
@@ -662,7 +680,7 @@ void drawFace(uint32_t now, unsigned motionTime, bool woke) {
     }
 
     if (!deviceSettings.hideBattery || (batteryPercent >= 0 && batteryPercent <= 20)) {
-        char batteryText[6] = "--%";
+        char batteryText[14] = "--%";
         if (batteryPercent >= 0) snprintf(batteryText, sizeof(batteryText), "%d%%", batteryPercent);
         frame.setTextDatum(middle_right);
         frame.setTextColor(batteryPercent >= 0 && batteryPercent <= 20 ? 0xFD0F : muted);
@@ -768,8 +786,12 @@ void setup() {
     config.output_power = false;
     config.internal_spk = false;
     config.internal_imu = false;
+    // Charm reads A/B directly. Skip the unused PM1 power-key I2C read on every loop.
+    config.pmic_button = false;
     M5.begin(config);
+#ifndef CHARM_CONNECTED_SLEEP
     setCpuFrequencyMhz(160);
+#endif
     const bool havePreferences = preferences.begin("charm", false);
     if (havePreferences && wake == ESP_SLEEP_WAKEUP_UNDEFINED &&
         preferences.isKey("battery1") && preferences.getBytesLength("battery1") == sizeof(batterySession)) {
@@ -810,7 +832,9 @@ void setup() {
     // fails, btStart() falls back to the stock no-sleep config.
     esp_bt_controller_config_t btConfig = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     btConfig.sleep_mode = ESP_BT_SLEEP_MODE_1;
+#ifndef CHARM_CONNECTED_SLEEP
     btConfig.sleep_clock = ESP_BT_SLEEP_CLOCK_RTC_SLOW;
+#endif
     btSleep = esp_bt_controller_init(&btConfig) == ESP_OK;
 
     BLEDevice::init("Charm");
@@ -865,6 +889,12 @@ void setup() {
     auto *advertising = BLEDevice::getAdvertising();
     advertising->addServiceUUID(serviceId);
     advertising->setScanResponse(true);
+    // The default response duplicates the interval and UUID alongside the
+    // name and TX power, exceeding the 31-byte legacy scan response.
+    BLEAdvertisementData scan;
+    scan.setName("Charm");
+    scan.setCompleteServices(BLEUUID(serviceId));
+    advertising->setScanResponseData(scan);
     advertising->setMinInterval(fastAdvMin);
     advertising->setMaxInterval(fastAdvMax);
     // The connection range iOS reads from the advertisement, so a fresh link
@@ -884,6 +914,9 @@ void setup() {
     // whose notification subscriptions are not ready yet.
     advertiseAfterWake = wakePress.waiting() && offline.enabled;
     if (!advertiseAfterWake) advertising->start();
+#ifdef CHARM_CONNECTED_SLEEP
+    if (btSleep && M5.getBoard() == m5::board_t::board_M5StickS3) connectedSleep::begin();
+#endif
 }
 
 void pumpClipNotifications(uint32_t now) {
@@ -920,6 +953,11 @@ void loop() {
     M5.update();
 
     const uint32_t now = millis();
+    static uint32_t lastBatteryPoll = 0;
+    uint32_t pollInterval = batteryPollMs;
+#ifdef CHARM_CONNECTED_SLEEP
+    if (batteryOnly && linked && appliedBrightness == 0 && !Serial.available()) pollInterval = 15000;
+#endif
     static uint32_t lastActivity = now;
     if (firmwareUpdate.tick(linked, now)) {
         lastActivity = now;
@@ -999,8 +1037,7 @@ void loop() {
         powerOff();
     }
     const uint8_t brightness = deviceSettings.screenBrightness(inactiveFor);
-    static uint32_t lastBatteryPoll = 0;
-    if (audioState == AudioState::Idle && !transferring && now - lastBatteryPoll >= batteryPollMs) {
+    if (audioState == AudioState::Idle && !transferring && now - lastBatteryPoll >= pollInterval) {
         lastBatteryPoll = now;
         const int level = sampleBattery();
         if (level != batteryPercent) {
@@ -1022,8 +1059,10 @@ void loop() {
             enterStandby(updateLock, test ? 8000000ULL : deviceSettings.shutdownDelayUs(inactiveFor), test);
         }
     }
+#ifndef CHARM_CONNECTED_SLEEP
     const uint32_t targetCpuMHz = quiet ? 80 : 160;
     if (getCpuFrequencyMhz() != targetCpuMHz) setCpuFrequencyMhz(targetCpuMHz);
+#endif
 
     static bool slowAdvertising = false;
     if (!linked && quiet && batteryOnly && brightness == 0) {
@@ -1045,20 +1084,17 @@ void loop() {
     }
 
     // Nothing streams most of the time, so trade latency for a resting radio:
-    // a 150-200 ms interval with latency 9 lets the controller skip almost
+    // a 150-195 ms interval with latency 9 lets the controller skip almost
     // every connection event until data is queued. Requests are advisory; the
     // phone stays authoritative and may throttle repeats.
     const bool streaming = audioState == AudioState::Recording || transferring;
-    static int appliedConnMode = -1;
     static uint32_t lastConnUpdate = 0;
-    if (!linked) {
-        appliedConnMode = -1;
-    } else if (havePeer && appliedConnMode != (streaming ? 1 : 0) && now - lastConnUpdate >= 1000) {
-        appliedConnMode = streaming;
+    if (linked && requestedConnMode != (streaming ? 1 : 0) && now - lastConnUpdate >= 1000) {
+        requestedConnMode = streaming;
         lastConnUpdate = now;
         bleServer->updateConnParams(peerAddress,
             streaming ? streamConnMin : idleConnMin, streaming ? streamConnMax : idleConnMax,
-            streaming ? 0 : idleConnLatency, connTimeout);
+            streaming ? 0 : idleConnLatency, streaming ? connTimeout : idleConnTimeout);
     }
 
     static uint32_t panelWokeAt = 0;
@@ -1105,6 +1141,12 @@ void loop() {
         wakePending = false;
     }
     updateLock.unlock();
+#ifdef CHARM_CONNECTED_SLEEP
+    if (!idle || batteryOnly || millis() - connectedSleep::testStart >= 10000) {
+        connectedSleep::testStart = 0;
+    }
+    if (idle && ((linked && batteryOnly) || connectedSleep::testStart) && connectedSleep::wait()) return;
+#endif
     // Allow longer idle sleeps on battery. Keep active button and audio polling fast.
     delay(quiet && batteryOnly ? (idle ? 32 : 20) : idle ? 20 : quiet ? 12 : 5);
 }

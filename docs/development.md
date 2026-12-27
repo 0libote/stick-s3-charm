@@ -54,6 +54,26 @@ Enable animation. Look for gentle idle motion, a lift while charging, a lower po
 
 For a hardware check, unplug USB, set a 15-second screen timeout and disable auto power off. With an empty queue, verify the display goes dark and Bluetooth disconnects after roughly 15 idle seconds. Wake after 30 minutes and note the battery percentage before attaching USB. Send `I` to read the last sleep duration in seconds (`sleep_s`) and battery millivolts before sleep and at startup (`sleep_mv`, `wake_mv`). `bt_sleep` shows `1/1` when the radio's modem sleep is configured and currently resting between Bluetooth events. Repeat with **Keep Bluetooth awake** enabled at the same starting charge, brightness and workload. Compare battery percentage over several hours for a more useful estimate. The voltage readings are under different loads and do not measure current draw.
 
+### Connected standby
+
+Set **Keep Bluetooth awake** on, **Auto power off** to **Never** and the screen timeout to 15 seconds. With the phone connected and the screen dark, send `I` over USB. Check `linked=1`, `backlight=0` and the negotiated connection parameters. `interval_us` is the interval in microseconds, `latency` counts events the peripheral may skip, and `supervision_ms` is the link loss timeout in milliseconds. All three read zero when unavailable. The phone chooses the final timing. Check again during a long recording and after the transfer settles.
+
+For a battery comparison, unplug after checking the link and leave the phone nearby with Diagnostics closed. After at least an hour, reconnect USB, wait five seconds and read `B`. Check that `asleep_s=0` and that awake time covers the test. Repeat with the same starting charge, phone and workload on both builds. Restore the previous settings afterwards.
+
+### Experimental connected sleep build
+
+Build with `pio run -d firmware -e connected-sleep`. The default build remains the Arduino-only image. The experimental target builds Arduino with ESP-IDF 4.4.7 and fetches the pinned LittleFS component. If you change [sdkconfig.defaults](../firmware/sdkconfig.defaults), move the generated `firmware/sdkconfig.connected-sleep` aside before rebuilding so its cached values do not override the defaults.
+
+Use USB for the first test. Check that the default and experimental builds produce identical partition tables with `cmp firmware/.pio/build/{m5stack-sticks3,connected-sleep}/partitions.bin` in Bash. To install, run `pio run -d firmware -e connected-sleep -t upload`. To go back, select `-e m5stack-sticks3` instead. Builds without the update public key need USB for the next installation.
+
+On battery with the screen dark and Bluetooth linked, the loop releases its CPU lock for up to 150 ms at a time. Either button can interrupt the wait. ESP-IDF decides when the CPU can enter light sleep. The radio uses the main crystal and a default transmit level of +3 dBm instead of +9 dBm. Check range and reconnection with the phone in a pocket. PM1 I2C sleep stays disabled to keep voltage readings available after wake. Battery checks during these waits are spaced 15 seconds apart. Allow that long for USB detection.
+
+For a ten-second bench test, send `T` over USB while the screen is dark and idle. USB may disappear briefly. Reopen the port and compare `P` before and after. Check `I` for link state on both sides of the test. This exercises the idle path even without a phone. It does not measure battery drain.
+
+1. Follow the connected standby test above. Send `P` before unplugging and after reconnecting. Expect `ready=1`, increasing `waits` and a valid voltage reading in `I`. The mode statistics cover time since boot, including USB time. Waits and time in the light-sleep power management mode indicate opportunities for sleep. Neither measures current.
+2. Verify short taps and holds on both buttons, the listening LED, continuous audio, offline recording and sync, settings changes, and reconnect after leaving Bluetooth range. Check the first word after wake. Verify the battery reading refreshes and automatic shutdown still works.
+3. Compare battery-only sessions and range against the default build before adopting this target. The `B` report counts light sleep as awake. Only deep sleep contributes to `asleep_s`.
+
 ### USB diagnostics
 
 On firmware 1.8.1 or later, send uppercase `B` over USB at 115200 baud after reconnecting. Allow one idle polling interval (five seconds) for the Stick to detect USB. The reply describes the latest battery session. `active` is 1 until external power is detected. `awake_s` and `asleep_s` count awake and deep-sleep seconds separately. `start_mv`, `end_mv`, `start_pct` and `end_pct` are the first and last battery-only voltage readings and filtered percentages. A starting percentage of -1 means no session is available. Sampling pauses during recording and transfers, so short intervals may be missed. USB sleep tests are excluded.

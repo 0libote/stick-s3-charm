@@ -32,6 +32,10 @@ jobs:
           echo "$RUNNER_TEMP/platformio/bin" >> "$GITHUB_PATH"
       - name: Build firmware
         run: pio run -d firmware
+      - name: Build connected standby and verify partition compatibility
+        run: |
+          pio run -d firmware -e connected-sleep
+          cmp firmware/.pio/build/{m5stack-sticks3,connected-sleep}/partitions.bin
       - name: Build and package Bluetooth update with a disposable key
         run: |
           signing_key="$RUNNER_TEMP/stick-signing.pem"

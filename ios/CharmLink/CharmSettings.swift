@@ -255,7 +255,7 @@ struct CharmSettingsView: View {
             Toggle("Keep Bluetooth awake", isOn: setting(info, \.keepConnected))
                 .disabled(info.settings.timeout == .never)
             Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
-                info.settings.keepConnected ? "Bluetooth stays connected with the screen off, using more battery." :
+                info.settings.keepConnected ? "Bluetooth stays connected with the screen off until auto power off. Choose Never for continuous standby." :
                 "On battery, the Stick sleeps when the screen turns off. Pending clips get at least a minute to sync. Tap to wake, or enable offline recording and hold until Local appears to record. Auto power off still applies.")
                 .font(.subheadline).foregroundStyle(.secondary)
         }
@@ -583,7 +583,7 @@ private struct BatteryDiagnosticsView: View {
         } header: {
             Text("Last reading")
         } footer: {
-            Text("The displayed level smooths out short voltage changes. Readings pause during recording, transfers and sleep.")
+            Text("The displayed level smooths out short voltage changes. Readings pause during recording, transfers and deep sleep. They may update less often with the screen off.")
         }
 
         if let start = report.start, let end = report.end {
@@ -591,7 +591,7 @@ private struct BatteryDiagnosticsView: View {
                 LabeledContent("Battery level", value: "\(start)% → \(end)%")
                 LabeledContent("Voltage", value: "\(report.startMV) → \(report.endMV) mV")
                 LabeledContent("Time on battery", value: duration(report.duration))
-                LabeledContent("Awake", value: duration(report.awake))
+                LabeledContent("Awake or in light sleep", value: duration(report.awake))
                 LabeledContent("Deep sleep", value: duration(report.asleep))
                 if let drop = report.hourlyDrop {
                     LabeledContent("Estimated drain", value: "\(drop.formatted(.number.precision(.fractionLength(1)))) pts/hr")

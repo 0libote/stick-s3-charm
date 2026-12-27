@@ -1,0 +1,4 @@
+dependencies:
+  esp_littlefs:
+    git: https://github.com/joltwallet/esp_littlefs.git
+    version: 0bbca7a800e10ba2caefa7016ccead66ea4d220a
