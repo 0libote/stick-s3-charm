@@ -92,6 +92,27 @@ struct StickSettings: Equatable {
     var hideBattery = false
     var keepConnected = false
 
+    var canEnterStandby: Bool {
+        timeout != .never && !(powerOffTimeout == .minute1 && (timeout == .minute1 || timeout == .minutes2))
+    }
+
+    var powerSummary: String {
+        let standby: String
+        if timeout == .never {
+            standby = "The screen stays on. Choose a screen timeout to enable standby."
+        } else if !canEnterStandby {
+            standby = "The Stick powers off before standby can start. Choose a shorter screen timeout or a longer power-off delay."
+        } else if keepConnected {
+            standby = "After \(timeout.title) of inactivity the screen turns off and Bluetooth stays available."
+        } else {
+            standby = "After \(timeout.title) of inactivity the Stick can sleep. Pending clips get at least one minute to sync unless the Stick powers off first."
+        }
+        if powerOffTimeout == .never {
+            return standby + " The Stick won’t power off automatically."
+        }
+        return standby + " After \(powerOffTimeout.title) from the last activity, the Stick shuts down. Use the side power button to restart."
+    }
+
     var animates: Bool {
         get { flags & 1 != 0 }
         set { flags = newValue ? flags | 1 : flags & ~1 }

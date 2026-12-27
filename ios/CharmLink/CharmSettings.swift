@@ -97,16 +97,11 @@ struct CharmSettingsView: View {
                         }
                         .disabled(charm.applyingSettings)
                         Text(info.talkMode.instruction).font(.subheadline).foregroundStyle(.secondary)
-                        Picker("Auto power off", selection: setting(info, \.powerOffTimeout)) {
-                            ForEach(StickSettings.PowerOffTimeout.allCases) { Text($0.title).tag($0) }
-                        }
-                        .disabled(charm.applyingSettings)
-                        Text("Powers off after inactivity. Press the side power button to turn the Stick back on.")
-                            .font(.subheadline).foregroundStyle(.secondary)
                     }
                     if let status = charm.settingsStatus { Text(status).foregroundStyle(.secondary) }
                 }
                 if let info = charm.deviceInfo {
+                    powerSettings(info)
                     displaySettings(info)
                     lightSettings(info)
                 }
@@ -236,6 +231,36 @@ struct CharmSettingsView: View {
         })
     }
 
+    private func powerSettings(_ info: CharmDeviceInfo) -> some View {
+        Section {
+            Picker("Screen timeout", selection: setting(info, \.timeout)) {
+                ForEach(StickSettings.ScreenTimeout.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("When the screen turns off on battery", selection: setting(info, \.keepConnected)) {
+                VStack(alignment: .leading) {
+                    Text("Stay connected")
+                    Text("Keep Bluetooth ready for the phone. Uses more battery than deep sleep.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.tag(true)
+                VStack(alignment: .leading) {
+                    Text("Deep sleep")
+                    Text("Save the most battery. Bluetooth disconnects. Tap the blue button to wake and reconnect.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.tag(false)
+            }
+            .pickerStyle(.inline)
+            .disabled(!info.settings.canEnterStandby)
+            Picker("Auto power off", selection: setting(info, \.powerOffTimeout)) {
+                ForEach(StickSettings.PowerOffTimeout.allCases) { Text($0.title).tag($0) }
+            }
+        } header: {
+            Text("Power & standby")
+        } footer: {
+            Text(info.settings.powerSummary)
+        }
+        .disabled(charm.applyingSettings)
+    }
+
     private func displaySettings(_ info: CharmDeviceInfo) -> some View {
         Section("Display") {
             Picker("Brightness", selection: setting(info, \.brightness)) {
@@ -248,16 +273,7 @@ struct CharmSettingsView: View {
                     Text("Custom").tag(info.settings.brightness)
                 }
             }
-            Picker("Turn screen off after", selection: setting(info, \.timeout)) {
-                ForEach(StickSettings.ScreenTimeout.allCases) { Text($0.title).tag($0) }
-            }
             Toggle("Animate face", isOn: setting(info, \.animates))
-            Toggle("Keep Bluetooth awake", isOn: setting(info, \.keepConnected))
-                .disabled(info.settings.timeout == .never)
-            Text(info.settings.timeout == .never ? "Choose a screen timeout to allow battery standby." :
-                info.settings.keepConnected ? "Bluetooth stays connected with the screen off until auto power off. Choose Never for continuous standby." :
-                "On battery, the Stick sleeps when the screen turns off. Pending clips get at least a minute to sync. Tap to wake, or enable offline recording and hold until Local appears to record. Auto power off still applies.")
-                .font(.subheadline).foregroundStyle(.secondary)
         }
         .disabled(charm.applyingSettings)
     }
