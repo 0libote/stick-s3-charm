@@ -4,3 +4,5 @@
 DerivedData/
 
 firmware/src/firmware_update_key.h
+/firmware/sdkconfig.connected-sleep*
+/firmware/managed_components/

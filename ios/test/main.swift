@@ -218,3 +218,18 @@ for (index, value) in [(0, 2), (1, 2), (2, 255), (3, 101), (19, 200)] {
     invalid[index] = UInt8(value)
     precondition(BatteryDiagnostics(invalid) == nil)
 }
+
+var power = updated.settings
+power.timeout = .never
+precondition(!power.canEnterStandby)
+power.powerOffTimeout = .minute1
+for timeout in StickSettings.ScreenTimeout.allCases {
+    power.timeout = timeout
+    precondition(power.canEnterStandby == (timeout == .seconds15 || timeout == .seconds30))
+}
+power.powerOffTimeout = .never
+precondition(power.canEnterStandby)
+power.keepConnected = true
+precondition(power.powerSummary.contains("Bluetooth"))
+power.keepConnected = false
+precondition(power.powerSummary.contains("sync"))

@@ -1,0 +1,16 @@
+dependencies:
+  esp_littlefs:
+    component_hash: 85021ee1bffad21a2f78ff14965f87d4944d66b19e1a78c53eecbb90ac58e29f
+    source:
+      git: https://github.com/joltwallet/esp_littlefs.git
+      path: .
+      type: git
+    version: 0bbca7a800e10ba2caefa7016ccead66ea4d220a
+  idf:
+    component_hash: null
+    source:
+      type: idf
+    version: 4.4.7
+manifest_hash: 066f76ccf06acde8c01f86d24aa5ce97a572c3f21a2bfc0c6f54924f7a29be07
+target: esp32s3
+version: 1.0.0

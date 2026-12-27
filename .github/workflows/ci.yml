@@ -32,6 +32,10 @@ jobs:
           echo "$RUNNER_TEMP/platformio/bin" >> "$GITHUB_PATH"
       - name: Build firmware
         run: pio run -d firmware
+      - name: Build Arduino fallback and verify partition compatibility
+        run: |
+          pio run -d firmware -e m5stack-sticks3 -e connected-sleep
+          cmp firmware/.pio/build/{m5stack-sticks3,connected-sleep}/partitions.bin
       - name: Build and package Bluetooth update with a disposable key
         run: |
           signing_key="$RUNNER_TEMP/stick-signing.pem"
@@ -45,7 +49,7 @@ jobs:
           pio run -d firmware -t clean
           pio run -d firmware
           python3 firmware/tools/package_update.py \
-            firmware/.pio/build/m5stack-sticks3/firmware.bin 255.0.0 \
+            firmware/.pio/build/connected-sleep/firmware.bin 255.0.0 \
             "$signing_key" "$RUNNER_TEMP/stick-s3.charmfw"
 
   ios:
