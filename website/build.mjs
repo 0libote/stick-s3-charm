@@ -50,26 +50,26 @@ function page(path, title, content) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} — Stick S3 Charm</title>
+  <title>${title} — Pocket Charm</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="docs-header"><div class="wrap top">
-    <a class="brand" href="/">Stick S3 Charm</a>
+    <a class="brand" href="/">Pocket Charm</a>
     <a href="/docs">Docs</a>
   </div></header>
   <div class="wrap docs">
     <nav aria-label="Documentation">${menu}</nav>
     <main class="guide" id="main">${content}</main>
   </div>
-  <footer class="wrap footer"><a href="/">← Stick S3 Charm</a><a href="/license.txt">MIT license</a></footer>
+  <footer class="wrap footer"><a href="/">← Pocket Charm</a><a href="/license.txt">MIT license</a></footer>
 </body>
 </html>\n`);
 }
 
 page("/docs", "Documentation", `<h1>Documentation</h1>
-  <p>New to Charm? <a href="/#setup">Start with setup</a> to install the firmware and make your first recording.</p>
+  <p>My <a href="/#setup">build notes</a> cover the StickS3 firmware, Charm Link for iPhone and the first recording.</p>
   ${guides.map(([path, title, description]) =>
     `<a class="topic" href="${path}"><strong>${title} →</strong><p>${description}</p></a>`
   ).join("\n")}`);
