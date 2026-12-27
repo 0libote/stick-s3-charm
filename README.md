@@ -1,17 +1,23 @@
-# ![Stick S3 Charm — A pocket voice companion](assets/charm-banner.svg)
+# ![Pocket Charm — My StickS3 toolkit](assets/charm-banner.svg)
 
 <p align="center">
   <a href="https://stick-s3-charm.0liman.workers.dev/">Website</a> ·
-  <a href="#build-your-charm">Build your Charm</a> ·
+  <a href="#build-notes">Build notes</a> ·
   <a href="#avatars">Avatars</a> ·
   <a href="https://stick-s3-charm.0liman.workers.dev/docs">Documentation</a>
 </p>
 
-**Hold the blue button, speak, and watch your words appear on your iPhone.** Stick S3 Charm turns an M5Stack StickS3 into a pocket voice recorder. Its companion app, Charm Link, saves transcripts so you can search, copy or share them later.
+**Pocket Charm is my toolkit for the M5Stack StickS3 I carry.** It started with voice notes. I hold the blue button, say something before I forget it, then find the words on my iPhone.
 
-Audio travels over Bluetooth. When your language supports on-device recognition, transcription runs on your iPhone. You can use Charm without a Charm account, ChatGPT account or server.
+[Charm Link](ios/) is where I set up the Stick. I can draw a [pixel face](#avatars), tune the [button and display](docs/settings.md), or send a note to an [iPhone Shortcut](docs/dot-bridge.md). With the optional [private bridge](self-hosted/README.md), I can read a Dot’s reply on the Stick.
 
-## Build your Charm
+Audio travels over Bluetooth. When the language supports on-device recognition, transcription runs on the iPhone. Recording and transcription need no Charm account, ChatGPT account or server.
+
+<a id="build-your-charm"></a>
+
+## Build notes
+
+These are my setup notes for the firmware and iPhone app. The Stick still appears as **Stick S3 Charm** in the iOS accessory picker.
 
 You’ll need an [M5Stack StickS3](https://docs.m5stack.com/en/core/StickS3), a USB data cable, an iPhone running iOS 17 or later, and a Mac with Python 3, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen#installing). Charm Link is a development build you install from Xcode.
 
@@ -77,6 +83,6 @@ Turn on **Animate face** in **Display preview** and apply it to the Stick. On th
 | Compare Apple Speech and Voz | [Optional Voz build](docs/settings.md#voz-development-build) |
 | Send transcripts to a Dot | [Private bridge setup](self-hosted/README.md) · Pair under **Settings → Private Dot bridge** |
 | Update my Stick | [Install signed firmware](docs/settings.md#software-versions) |
-| Work on Charm | [Tests, hardware checks and releases](docs/development.md) |
+| Work on Pocket Charm | [Tests, hardware checks and releases](docs/development.md) |
 
 Inspired by Muse Charm · [MIT license](LICENSE)

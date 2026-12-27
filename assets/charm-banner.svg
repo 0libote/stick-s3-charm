@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="title desc">
-  <title id="title">Stick S3 Charm</title>
-  <desc id="desc">A pocket voice companion. Sprout smiles from the screen of a StickS3 above pixel clouds.</desc>
+  <title id="title">Pocket Charm</title>
+  <desc id="desc">My StickS3 toolkit. Sprout smiles from the screen of a StickS3 above pixel clouds.</desc>
   <defs>
     <linearGradient id="sky" x2="0" y2="1">
       <stop stop-color="#cbe8ff"/>
@@ -18,8 +18,8 @@
   <path fill="#fff" d="M0 10h6v2h3v4h5v-2h5v2h3v3h4v3h8v-2h5v-2h6v2h3v2h3v2h17v-1h7v1h19v-2h5v-3h5v-2h7v2h4v3h7v-2h5v-2h6v-3h6v2h4v4h3v2h11v1h35v-2h6v-2h8v2h5v-3h4v-4h7v2h4v-3h3v-3h5V8h6v18H0Z"/>
   </g>
   <g font-family="system-ui, sans-serif">
-    <text x="79" y="155" fill="#102344" font-size="86" font-weight="800" letter-spacing="-5">Stick S3 Charm</text>
-    <text x="84" y="214" fill="#105de5" font-size="40" font-weight="650" letter-spacing="-1.5">A pocket voice companion.</text>
+    <text x="79" y="155" fill="#102344" font-size="86" font-weight="800" letter-spacing="-5">Pocket Charm</text>
+    <text x="84" y="214" fill="#105de5" font-size="40" font-weight="650" letter-spacing="-1.5">My StickS3 toolkit.</text>
   </g>
   <use href="#star" x="779" y="221"/>
   <use href="#star" x="1015" y="54"/>
